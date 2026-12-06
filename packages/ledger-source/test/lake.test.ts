@@ -5,12 +5,13 @@ import {
   DataLakeSource,
   LedgerSourceError,
   decodeLakeObject,
+  headerSequence,
   gallop,
   lakeObjectPath,
   partitionStart,
   type LedgerSourceCode,
 } from "../src/index.ts";
-import { CONFIG, FOLDER, TESTNET_PASSPHRASE, fakeLake, lakeObject } from "./helpers.ts";
+import { CONFIG, FOLDER, TESTNET_PASSPHRASE, deepLedgerMeta, fakeLake, lakeObject } from "./helpers.ts";
 
 const SLICE = [5_330_305, 5_330_306, 5_330_307, 5_330_308, 5_330_309, 5_330_310, 5_330_311];
 const noSleep = () => Promise.resolve();
@@ -156,6 +157,19 @@ describe("DataLakeSource", () => {
       code: "http_status",
       retryable: false,
     });
+  });
+
+  it("decodes a ledger holding contract values nested deeper than js-xdr's default budget", () => {
+    const object = (levels: number) =>
+      zstdCompressSync(
+        new xdr.LedgerCloseMetaBatch({
+          startSequence: 5_330_310,
+          endSequence: 5_330_310,
+          ledgerCloseMeta: [deepLedgerMeta(5_330_310, levels)],
+        }).toXDR(),
+      );
+    expect(headerSequence(decodeLakeObject(object(300), 5_330_310))).toBe(5_330_310);
+    expect(() => decodeLakeObject(object(1200), 5_330_310)).toThrow(/not a LedgerCloseMetaBatch/);
   });
 
   it("refuses an object that holds another ledger or is not a ledger", async () => {

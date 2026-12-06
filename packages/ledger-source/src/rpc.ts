@@ -1,4 +1,5 @@
 import { xdr } from "@stellar/stellar-sdk";
+import { ledgerXdrType } from "@rail402.dev/x402-index";
 import { LedgerSourceError } from "./errors.ts";
 import { request, type Fetch } from "./http.ts";
 import { headerSequence } from "./lake.ts";
@@ -204,7 +205,7 @@ function fetchedRpcLedger(sequence: number, metadataXdr: string, uri: string): F
     decode: () => {
       let meta: xdr.LedgerCloseMeta;
       try {
-        meta = xdr.LedgerCloseMeta.fromXDR(metadataXdr, "base64");
+        meta = ledgerXdrType(xdr.LedgerCloseMeta).fromXDR(metadataXdr, "base64");
       } catch (error) {
         throw new LedgerSourceError(
           "object_undecodable",

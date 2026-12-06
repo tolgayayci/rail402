@@ -8,7 +8,7 @@ import type {
   LedgerClassification,
   SettlementRow,
 } from "./types.ts";
-import { envelopeHashes, leadingVersion, networkId } from "./xdr.ts";
+import { envelopeHashes, leadingVersion, ledgerXdrType, networkId } from "./xdr.ts";
 
 /**
  * Raised when a ledger cannot be read: it does not decode (an unknown `LedgerCloseMeta` or meta
@@ -36,7 +36,7 @@ export interface LedgerHeaderView {
 export function decodeLedgerCloseMeta(lcm: string | xdr.LedgerCloseMeta): xdr.LedgerCloseMeta {
   if (typeof lcm !== "string") return lcm;
   try {
-    return xdr.LedgerCloseMeta.fromXDR(lcm, "base64");
+    return ledgerXdrType(xdr.LedgerCloseMeta).fromXDR(lcm, "base64");
   } catch (error) {
     const version = leadingVersion(lcm);
     throw new LedgerDecodeError(

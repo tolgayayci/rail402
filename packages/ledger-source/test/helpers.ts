@@ -17,6 +17,30 @@ export const ledgerMeta = (sequence: number): xdr.LedgerCloseMeta => {
   return meta;
 };
 
+/** A vec ScVal nested `levels` deep. */
+export const nestedScVal = (levels: number): xdr.ScVal => {
+  let value = xdr.ScVal.scvVoid();
+  for (let level = 0; level < levels; level += 1) value = xdr.ScVal.scvVec([value]);
+  return value;
+};
+
+/**
+ * A committed ledger that also evicts a contract data key holding a value `levels` deep: real ledgers
+ * carry contract values nested deeper than js-xdr's default decoding budget allows.
+ */
+export const deepLedgerMeta = (sequence: number, levels: number): xdr.LedgerCloseMeta => {
+  const meta = ledgerMeta(sequence);
+  const key = xdr.LedgerKey.contractData(
+    new xdr.LedgerKeyContractData({
+      contract: xdr.ScAddress.scAddressTypeContract(Buffer.alloc(32, 7) as unknown as xdr.ContractId),
+      key: nestedScVal(levels),
+      durability: xdr.ContractDataDurability.temporary(),
+    }),
+  );
+  (meta.value() as unknown as { evictedKeys(): xdr.LedgerKey[] }).evictedKeys().push(key);
+  return meta;
+};
+
 export const CONFIG = {
   networkPassphrase: TESTNET_PASSPHRASE,
   version: "1.0",

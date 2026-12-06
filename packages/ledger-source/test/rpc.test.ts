@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { LedgerSourceError, Limiter, RpcLedgerSource } from "../src/index.ts";
-import { ledgerMeta } from "./helpers.ts";
+import { deepLedgerMeta, ledgerMeta } from "./helpers.ts";
 import { TEST_KEY } from "./lumeus-fixture.ts";
 
 const HELD = [5_330_309, 5_330_310, 5_330_311];
 
 /** A JSON-RPC endpoint holding the committed ledgers 5,330,309–5,330,311. */
-function fakeRpc(options: { latest?: number; broken?: boolean; swapped?: boolean } = {}) {
+function fakeRpc(options: { latest?: number; broken?: boolean; swapped?: boolean; depth?: number } = {}) {
   const latest = options.latest ?? 5_330_311;
   const calls: string[] = [];
   const requests: { url: string; authorization: string | null; limit: number | undefined }[] = [];
@@ -45,7 +45,10 @@ function fakeRpc(options: { latest?: number; broken?: boolean; swapped?: boolean
       .slice(0, body.params?.pagination.limit ?? 1)
       .map((sequence) => ({
         sequence: options.broken === true ? sequence + 1 : sequence,
-        metadataXdr: ledgerMeta(options.swapped === true ? 5_330_311 : sequence).toXDR("base64"),
+        metadataXdr: (options.depth === undefined
+          ? ledgerMeta(options.swapped === true ? 5_330_311 : sequence)
+          : deepLedgerMeta(sequence, options.depth)
+        ).toXDR("base64"),
       }));
     return reply({ ledgers, latestLedger: latest, oldestLedger: 5_330_309 });
   };
@@ -70,6 +73,16 @@ describe("RpcLedgerSource", () => {
   it("refuses a response whose ledgers are not the ones asked for", async () => {
     const rpc = new RpcLedgerSource({ url: "https://rpc.example", fetch: fakeRpc({ broken: true }).fetch });
     await expect(rpc.getLedger(5_330_309)).rejects.toMatchObject({ code: "ledger_mismatch" });
+  });
+
+  it("decodes ledgers that hold contract values nested deeper than js-xdr's default budget", async () => {
+    const deep = new RpcLedgerSource({ url: "https://rpc.example", fetch: fakeRpc({ depth: 300 }).fetch });
+    await expect(deep.getLedger(5_330_310)).resolves.toMatchObject({ sequence: 5_330_310 });
+    const hostile = new RpcLedgerSource({
+      url: "https://rpc.example",
+      fetch: fakeRpc({ depth: 1200 }).fetch,
+    });
+    await expect(hostile.getLedger(5_330_310)).rejects.toMatchObject({ code: "object_undecodable" });
   });
 
   it("requires https", () => {

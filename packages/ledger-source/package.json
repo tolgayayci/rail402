@@ -19,10 +19,10 @@
     "build": "tsc -p tsconfig.build.json"
   },
   "dependencies": {
+    "@rail402.dev/x402-index": "workspace:*",
     "@stellar/stellar-sdk": "catalog:"
   },
   "devDependencies": {
-    "@rail402.dev/x402-index": "workspace:*",
     "vitest": "catalog:"
   },
   "engines": {

@@ -9,14 +9,41 @@ export interface AddressView {
   readonly muxedId: string | null;
 }
 
-/** Decodes base64 XDR, or `undefined` when it does not decode. Never throws. */
+/**
+ * The nesting budget for decoding ledger data. The network accepts XDR nested up to 500 levels (the
+ * depth limit of stellar-core and the Soroban host), and ledger metadata carries such values under
+ * dozens of levels of its own structure; js-xdr's default of 200, counted from the root type, refuses
+ * real ledgers. The budget stays finite, so hostile input still cannot exhaust the stack.
+ */
+export const LEDGER_XDR_MAX_DEPTH = 1000;
+
+const deepTypes = new WeakMap<object, unknown>();
+
+/**
+ * The same XDR type with a decoding budget of `LEDGER_XDR_MAX_DEPTH`. It is a subclass, so values it
+ * decodes are instances of `type`; the shared SDK class keeps its own budget.
+ */
+export function ledgerXdrType<
+  T extends { fromXDR(input: string | Buffer, format?: "raw" | "base64"): unknown },
+>(type: T): T {
+  let deep = deepTypes.get(type) as T | undefined;
+  if (deep === undefined) {
+    const Deep = class extends (type as unknown as new (...args: never[]) => object) {};
+    Object.defineProperty(Deep, "_maxDepth", { value: LEDGER_XDR_MAX_DEPTH });
+    deep = Deep as unknown as T;
+    deepTypes.set(type, deep);
+  }
+  return deep;
+}
+
+/** Decodes base64 XDR within `LEDGER_XDR_MAX_DEPTH`, or `undefined` when it does not decode. Never throws. */
 export function decodeXdr<T>(
   type: { fromXDR(input: string, format: "base64"): T },
   base64: string,
 ): T | undefined {
   if (typeof base64 !== "string" || base64.length === 0) return undefined;
   try {
-    return type.fromXDR(base64, "base64");
+    return ledgerXdrType(type).fromXDR(base64, "base64");
   } catch {
     return undefined;
   }

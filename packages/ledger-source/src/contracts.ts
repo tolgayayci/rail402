@@ -1,4 +1,5 @@
 import { Address, xdr } from "@stellar/stellar-sdk";
+import { ledgerXdrType } from "@rail402.dev/x402-index";
 import { LedgerSourceError } from "./errors.ts";
 import { request, type Fetch } from "./http.ts";
 
@@ -52,7 +53,7 @@ export async function contractWasmHash(
       `${contract}: no contract instance (${body.error?.message ?? "not found"})`,
     );
   }
-  const data = xdr.LedgerEntryData.fromXDR(entry.xdr, "base64").contractData();
+  const data = ledgerXdrType(xdr.LedgerEntryData).fromXDR(entry.xdr, "base64").contractData();
   const executable = data.val().instance().executable();
   return {
     contract,

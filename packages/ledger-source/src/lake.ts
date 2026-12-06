@@ -1,5 +1,6 @@
 import { zstdDecompressSync } from "node:zlib";
 import { xdr } from "@stellar/stellar-sdk";
+import { ledgerXdrType } from "@rail402.dev/x402-index";
 import { LedgerSourceError } from "./errors.ts";
 import { request, type Fetch } from "./http.ts";
 import type { FetchedLedger, LedgerSource, SourcedLedger } from "./source.ts";
@@ -204,7 +205,7 @@ export function decodeLakeObject(
   }
   let batch: xdr.LedgerCloseMetaBatch;
   try {
-    batch = xdr.LedgerCloseMetaBatch.fromXDR(raw);
+    batch = ledgerXdrType(xdr.LedgerCloseMetaBatch).fromXDR(raw);
   } catch (error) {
     throw new LedgerSourceError(
       "object_undecodable",

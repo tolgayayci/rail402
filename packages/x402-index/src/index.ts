@@ -23,6 +23,8 @@ export {
   decodeXdr,
   envelopeHashes,
   i128Of,
+  LEDGER_XDR_MAX_DEPTH,
+  ledgerXdrType,
   muxedAccount,
   networkId,
   scAddress,
