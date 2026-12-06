@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.10 — 2026-12-06
+
+Explorer; the npm packages stay at 0.5.7.
+
+- **Explorer:** ledgers that hold contract values nested deeper than the XDR decoder's default budget of 200
+  levels now decode. The budget for ledger data is 1000 levels, above the network's own limit of 500 plus the
+  ledger's structure, and stays finite. Before, the testnet indexer stopped at ledger 6036189.
+
 ## 0.5.9 — 2026-11-19
 
 Service, Playground, Explorer and docs; the npm packages stay at 0.5.7.
