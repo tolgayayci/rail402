@@ -242,7 +242,10 @@ describe("the status page", () => {
     expect(tip?.textContent).toContain("RelatedTestnet facilitator does not answer");
 
     bars?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
-    expect(tip?.textContent).toContain("No downtime0 min down");
+    // The day before: measured without downtime, or not measured when the checks started today.
+    const since = /var MEASURED_SINCE = "(\d{4}-\d{2}-\d{2})"/.exec(html)?.[1] ?? "";
+    const yesterday = new Date(Date.parse(`${today}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+    expect(tip?.textContent).toContain(yesterday >= since ? "No downtime0 min down" : "Not measured");
     expect(tip?.textContent).not.toContain("Related");
     bars?.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(tip?.hidden).toBe(true);
