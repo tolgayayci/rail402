@@ -167,7 +167,7 @@ Dual or compound licences (a permissive branch is always available):
 | typescript                                 | 6.0.3   | Apache-2.0   |
 | uint8array-extras                          | 1.5.0   | MIT          |
 | viem                                       | 2.56.8  | MIT          |
-| ws                                         | 8.21.0  | MIT          |
+| ws                                         | 8.23.1  | MIT          |
 | zod                                        | 4.6.7   | MIT          |
 
 ## Outside the service (published agent packages and workspace tools), by licence

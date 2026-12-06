@@ -1,16 +1,16 @@
 # Changelog
 
-## 0.5.11 — 2026-12-06
+## 0.5.12 — 2026-12-06
 
 Security updates only; the npm packages stay at 0.5.7.
 
 - `cross-spawn` moves to 7.1.2 (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f), `ws` to 8.23.1
   (GHSA-37g9-w4hg-h9qr) and `minimatch` to 11.0.10 (GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4). All three are
   transitive: `cross-spawn` through the MCP SDK, `ws` through `viem`, `minimatch` through development tools.
-- Contract crates: `pin-project-lite` moves off the yanked 0.2.16, and the local test host no longer pulls
-  `curve25519-dalek` 5.0.0. RUSTSEC-2026-0620 in `curve25519-dalek` 4.1.3 is recorded as not applicable: it
-  reaches only the local test host, never a contract's WASM, and the affected AVX-512 backend is built only by
-  a nightly compiler. The `upto` contract's WASM is byte-identical.
+- RUSTSEC-2026-0620 in `curve25519-dalek` 4.1.3 and 5.0.0 is recorded as not applicable: both reach the
+  contract crates only through the local test host, never a contract's WASM, and the affected AVX-512 backend
+  is used only when enabled at build time, which the contract builds do not do. The contract lockfiles stay as
+  attested.
 
 ## 0.5.10 — 2026-12-06
 
