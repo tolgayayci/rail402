@@ -362,7 +362,10 @@ describe("key sign-up through GitHub", () => {
 
   it("refuses accounts younger than the minimum and organisations", async () => {
     const young = make();
-    young.github.user = { ...young.github.user, created_at: "2026-11-01T00:00:00Z" };
+    young.github.user = {
+      ...young.github.user,
+      created_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+    };
     const response = await young.signIn();
     expect(response.status).toBe(403);
     expect(await response.json()).toMatchObject({ error: { code: "key_signup_account_too_new" } });
