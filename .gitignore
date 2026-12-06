@@ -58,3 +58,9 @@ examples/*/package-lock.json
 
 # The local list of words the findings register refuses (tools/conformance/src/findings.ts)
 /.forbidden-words
+
+# Local working notes stay outside the repository
+/references/
+/tmp/
+/notes/
+*.private.md
