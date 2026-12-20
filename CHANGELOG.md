@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.13 — 2026-12-20
+
+The npm packages stay at 0.5.7.
 
 - **Google Analytics 4:** the landing page, status page and docs report to Google Analytics 4. The Playground
   (`GA_MEASUREMENT_ID`) and Explorer (`EXPLORER_GA_MEASUREMENT_ID`) load it when the setting is given: pages
