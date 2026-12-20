@@ -9,6 +9,10 @@ The npm packages stay at 0.5.7.
   load Google's `gtag.js` and a same-origin file that starts it, and the content security policy adds only
   Google's GA4 origins, still without inline script. GA4 sets first-party cookies. It runs beside the
   cookie-free page analytics, which are unchanged.
+- `vite` moves to 8.3.7 (GHSA-p4f5-76q4-ffq7) and `semver` to 7.8.6 (GHSA-rfgr-cjwv-66j6); `vite` only builds
+  the Playground, and `semver` is transitive.
+- RUSTSEC-2026-0659 in `serde_json` 1.0.151 is recorded as not applicable: it reaches the contract crates only at
+  build time and in the local test host, never a contract's WASM. The contract lockfiles stay as attested.
 
 ## 0.5.12 — 2026-12-06
 

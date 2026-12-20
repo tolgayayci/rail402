@@ -80,3 +80,8 @@ reason = "serde_json 1.0.151 reaches the contract crates only at build time (the
 id = "RUSTSEC-2026-0650"
 ignoreUntil = 2027-02-28
 reason = "serde_json 1.0.151 reaches the contract crates only at build time (the Soroban SDK macros and build scripts) and in the local test host; the contracts never parse JSON and their WASM contains no JSON code. The affected RawValue handling needs untrusted JSON input, which no contract build or test feeds it. The contract lockfiles stay as attested in the contracts' provenance records; the fix, 1.0.157, would change the attested sources."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0659"
+ignoreUntil = 2027-02-28
+reason = "serde_json 1.0.151 reaches the contract crates only at build time (the Soroban SDK macros and build scripts) and in the local test host; the contracts never parse JSON and their WASM contains no JSON code. The affected map-key handling only shapes an error message for malformed input, which no contract build or test feeds it. The contract lockfiles stay as attested in the contracts' provenance records; the fix, 1.0.156, would change the attested sources."

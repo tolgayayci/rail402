@@ -48,7 +48,7 @@ catalog:
   "vitest": 5.0.5
   # Browser builds: the Playground web app and the SDK's browser bundle check. vite matches the copy
   # vitest already uses. buffer is the npm polyfill stellar-sdk imports in browsers.
-  "vite": 8.3.5
+  "vite": 8.3.7
   "@vitejs/plugin-react": 6.1.1
   "buffer": 6.0.3
   "react": 19.3.0
