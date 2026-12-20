@@ -15,7 +15,7 @@ import {
   SCENARIO_IDS,
   SCENARIO_NEEDS,
 } from "./shared/lab.ts";
-import { TRACKER } from "./analytics.ts";
+import { GTAG, MEASUREMENT_ID, TRACKER } from "./analytics.ts";
 import { type PublicConfig, publicConfigSchema } from "./shared/public-config.ts";
 import { RELAY_LIMITS, RELAY_MAX_REDIRECTS, RELAY_TIMEOUT_MAXIMA } from "./shared/relay-protocol.ts";
 
@@ -78,6 +78,8 @@ export interface PlaygroundConfig {
   readonly metricsTokenSha256: string | undefined;
   /** The page analytics site id (`ANALYTICS_SITE_ID`); the page loads no tracker when unset. */
   readonly analyticsSiteId: string | undefined;
+  /** The Google Analytics 4 measurement id (`GA_MEASUREMENT_ID`); the page loads no GA4 when unset. */
+  readonly gaMeasurementId: string | undefined;
   readonly version: string;
   readonly commit: string;
 }
@@ -222,6 +224,7 @@ const schema = z.object({
     .transform((value) => value.toLowerCase())
     .optional(),
   ANALYTICS_SITE_ID: z.uuid().optional(),
+  GA_MEASUREMENT_ID: z.string().regex(MEASUREMENT_ID, "must be a GA4 measurement id (G-…)").optional(),
   RAIL402_VERSION: z.string().min(1).max(80).optional(),
   RAIL402_COMMIT: z
     .string()
@@ -354,6 +357,7 @@ export function loadConfig(
     logLevel: e.LOG_LEVEL,
     metricsTokenSha256: e.METRICS_TOKEN_SHA256,
     analyticsSiteId: e.ANALYTICS_SITE_ID,
+    gaMeasurementId: e.GA_MEASUREMENT_ID,
     version:
       e.RAIL402_VERSION ??
       (e.RAIL402_COMMIT === "" ? defaults.version : `${defaults.version}+${e.RAIL402_COMMIT.slice(0, 12)}`),
@@ -426,19 +430,28 @@ export function publicConfigOf(config: PlaygroundConfig): PublicConfig {
 }
 
 /**
- * The connect-src origins the page needs besides its own: RPC, Horizon and Friendbot, and the analytics
- * gateway when `ANALYTICS_SITE_ID` is set.
+ * The connect-src origins the page needs besides its own: RPC, Horizon and Friendbot, the analytics
+ * gateway when `ANALYTICS_SITE_ID` is set, and Google's when `GA_MEASUREMENT_ID` is.
  */
 export function connectOrigins(config: PlaygroundConfig): string[] {
   return [
     ...new Set([config.urls.rpc, config.urls.horizon, config.urls.friendbot].map((u) => new URL(u).origin)),
-    ...scriptOrigins(config),
+    ...(config.analyticsSiteId === undefined ? [] : [TRACKER.origin]),
+    ...(config.gaMeasurementId === undefined ? [] : GTAG.connectOrigins),
   ];
 }
 
-/** The script-src origins the page needs besides its own: the analytics gateway, when it is on. */
+/** The script-src origins the page needs besides its own: those of the analytics it has turned on. */
 export function scriptOrigins(config: PlaygroundConfig): string[] {
-  return config.analyticsSiteId === undefined ? [] : [TRACKER.origin];
+  return [
+    ...(config.analyticsSiteId === undefined ? [] : [TRACKER.origin]),
+    ...(config.gaMeasurementId === undefined ? [] : GTAG.scriptOrigins),
+  ];
+}
+
+/** The img-src origins the page needs besides its own and `data:`: Google's when GA4 is on. */
+export function imgOrigins(config: PlaygroundConfig): string[] {
+  return config.gaMeasurementId === undefined ? [] : [...GTAG.imgOrigins];
 }
 
 /** Lower-case, without brackets or a trailing dot. */

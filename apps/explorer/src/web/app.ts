@@ -17,6 +17,7 @@ import {
 } from "../api/queries.ts";
 import { underCurrentRules, type ComputedReport } from "../api/report.ts";
 import type { Epoch } from "../epoch.ts";
+import { GTAG, gtagConfigScript } from "./analytics.ts";
 import { ASSETS, FAVICON_ASSET, LICENCE_ASSETS } from "./assets.ts";
 import type { Answer, BazaarClient, BazaarSession, Listing, PaidFor } from "./bazaar.ts";
 import { cacheHeaders, matchesEtag, type CacheKind, type Versions } from "./cache.ts";
@@ -145,6 +146,11 @@ export interface ExplorerAppOptions {
    * the public origin's host, and the policy allows the tracker's gateway.
    */
   readonly analyticsSiteId?: string | undefined;
+  /**
+   * The Google Analytics 4 measurement id; with it every page loads `gtag.js` and the same-origin
+   * config file, and the policy allows Google's GA4 origins.
+   */
+  readonly gaMeasurementId?: string | undefined;
   readonly metrics?: WebMetrics;
   readonly now?: () => number;
   /** All Bazaar calls of one page request together wait at most this long (default 3,000 ms). */
@@ -165,6 +171,7 @@ const EXEMPT = new Set([
   "/api/v1/testnet/status",
   "/robots.txt",
   FAVICON_ASSET.path,
+  GTAG.configPath,
   ...ASSETS.map((asset) => asset.path),
   ...LICENCE_ASSETS.map((asset) => asset.path),
 ]);
@@ -248,9 +255,13 @@ export function createExplorerApp(options: ExplorerAppOptions): Hono {
   const isApi = (c: Context) => c.req.path.startsWith("/api/");
 
   const analytics =
-    options.analyticsSiteId === undefined
+    options.analyticsSiteId === undefined && options.gaMeasurementId === undefined
       ? undefined
-      : { siteId: options.analyticsSiteId, host: new URL(options.publicUrl).hostname };
+      : {
+          siteId: options.analyticsSiteId,
+          host: new URL(options.publicUrl).hostname,
+          gaMeasurementId: options.gaMeasurementId,
+        };
   const layoutFor = (entry: Served): Omit<LayoutOptions, "title" | "path"> => ({
     view: entry.view,
     networks: views,
@@ -307,7 +318,13 @@ export function createExplorerApp(options: ExplorerAppOptions): Hono {
     options.metrics?.requests.inc({ route, status: String(c.res.status) });
     options.metrics?.seconds.observe({ route }, (performance.now() - started) / 1000);
   });
-  app.use("*", securityHeaders({ analytics: analytics !== undefined }));
+  app.use(
+    "*",
+    securityHeaders({
+      analytics: options.analyticsSiteId !== undefined,
+      ga: options.gaMeasurementId !== undefined,
+    }),
+  );
   let inFlight = 0;
   const maxInFlight = options.maxInFlight ?? 32;
   app.use("*", async (c, next) => {
@@ -381,6 +398,15 @@ export function createExplorerApp(options: ExplorerAppOptions): Hono {
       c.header("Cache-Control", "public, max-age=86400, no-transform");
       c.header("Content-Type", asset.type);
       return typeof asset.body === "string" ? c.body(asset.body) : c.body(asset.body);
+    });
+  }
+  const gaMeasurementId = options.gaMeasurementId;
+  if (gaMeasurementId !== undefined) {
+    const body = gtagConfigScript(gaMeasurementId);
+    app.get(GTAG.configPath, (c) => {
+      c.header("Cache-Control", "public, max-age=300, no-transform");
+      c.header("Content-Type", "text/javascript; charset=utf-8");
+      return c.body(body);
     });
   }
   app.get(FAVICON_ASSET.path, (c) => {

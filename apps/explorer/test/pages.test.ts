@@ -10,8 +10,12 @@ import { Keypair } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import { RULES_VERSION, type SettlementRow } from "@rail402.dev/x402-index";
 import type { ComputedReport } from "../src/api/report.ts";
-import { TRACKER, TRACKER_SRC } from "../src/web/analytics.ts";
-import { ANALYTICS_CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY } from "../src/web/csp.ts";
+import { GTAG, TRACKER, TRACKER_SRC } from "../src/web/analytics.ts";
+import {
+  ANALYTICS_CONTENT_SECURITY_POLICY,
+  CONTENT_SECURITY_POLICY,
+  contentSecurityPolicy,
+} from "../src/web/csp.ts";
 import { SCRIPT, STYLESHEET_TEXT } from "../src/web/assets.ts";
 import { page } from "../src/web/ui.ts";
 import { NETWORK_VIEWS } from "../src/web/format.ts";
@@ -114,6 +118,38 @@ describe("explorer pages", () => {
     );
     const plain = await (await testApp({ reader: new MemoryReader([exact]) }).request("/testnet")).text();
     expect(plain).not.toContain(TRACKER_SRC);
+  });
+
+  it("adds GA4's loader, its config file and Google's origins to the policy only with a measurement id", async () => {
+    const app = testApp({ reader: new MemoryReader([exact, upto]), gaMeasurementId: "G-TEST1234" });
+    for (const path of [
+      "/testnet",
+      `/testnet/tx/${exact.txHash}`,
+      "/testnet/ecosystem",
+      "/testnet/tx/nothex",
+    ]) {
+      const response = await app.request(path);
+      const csp = response.headers.get("content-security-policy") ?? "";
+      expect(csp, path).toBe(contentSecurityPolicy({ ga: true }));
+      expect(csp, path).toContain(`script-src 'self' ${GTAG.scriptOrigins.join(" ")};`);
+      expect(csp, path).toContain(`connect-src 'self' ${GTAG.connectOrigins.join(" ")};`);
+      expect(csp, path).toContain(`img-src 'self' ${GTAG.imgOrigins.join(" ")};`);
+      expect(csp, path).not.toContain("unsafe-inline");
+      const html = await response.text();
+      expect(html, path).toContain(
+        `<script async="" src="${GTAG.origin}/gtag/js?id=G-TEST1234"></script>` +
+          `<script src="${GTAG.configPath}"></script>`,
+      );
+      expect(html, path).not.toContain(TRACKER_SRC);
+    }
+    const config = await app.request(GTAG.configPath);
+    expect(config.headers.get("content-type")).toMatch(/^text\/javascript/);
+    expect(await config.text()).toContain('gtag("config", "G-TEST1234");');
+    const both = contentSecurityPolicy({ analytics: true, ga: true });
+    expect(both).toContain(`script-src 'self' ${TRACKER.origin} ${GTAG.scriptOrigins.join(" ")};`);
+    const plainApp = testApp({ reader: new MemoryReader([exact]) });
+    expect(await (await plainApp.request("/testnet")).text()).not.toContain("gtag");
+    expect((await plainApp.request(GTAG.configPath)).status).toBe(404);
   });
 
   it("strips bidi controls and keeps the full address copyable", async () => {

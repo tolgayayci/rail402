@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { TRACKER } from "../src/analytics.ts";
+import { GTAG, TRACKER } from "../src/analytics.ts";
 import { routeOf } from "../src/app.ts";
 import { parsePublicConfig } from "../src/shared/public-config.ts";
 import { testApp, testConfig, type TestApp } from "./support.ts";
@@ -178,6 +178,37 @@ describe("Playground server", () => {
       expect(await plain.text()).not.toContain("sdk.js");
       expect(plain.headers.get("content-security-policy")).not.toContain(TRACKER.origin);
       expect(() => testConfig({ ANALYTICS_SITE_ID: "not-a-uuid" })).toThrow(/ANALYTICS_SITE_ID/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("adds GA4's loader, its config file and Google's origins to the policy only when GA_MEASUREMENT_ID is set", async () => {
+    const root = mkdtempSync(join(tmpdir(), "playground-ga4-"));
+    try {
+      writeFileSync(join(root, "index.html"), "<!doctype html><html><head><title>P</title></head></html>");
+      app = testApp(testConfig({ GA_MEASUREMENT_ID: "G-TEST1234" }), { webRoot: root });
+      const page = await app.request("/");
+      expect(await page.text()).toContain(
+        `<script async src="${GTAG.origin}/gtag/js?id=G-TEST1234"></script>` +
+          `<script src="${GTAG.configPath}"></script></head>`,
+      );
+      const csp = page.headers.get("content-security-policy") ?? "";
+      expect(csp).toContain(`script-src 'self' ${GTAG.scriptOrigins.join(" ")};`);
+      expect(csp).toContain(`${GTAG.connectOrigins.join(" ")};`);
+      expect(csp).toContain(`img-src 'self' data: ${GTAG.imgOrigins.join(" ")};`);
+      expect(csp).not.toContain("'unsafe-inline'");
+      const config = await app.request(GTAG.configPath);
+      expect(config.headers.get("content-type")).toMatch(/^text\/javascript/);
+      expect(await config.text()).toContain('gtag("config", "G-TEST1234");');
+      app.close();
+
+      app = testApp(testConfig(), { webRoot: root });
+      const plain = await app.request("/");
+      expect(await plain.text()).not.toContain("gtag");
+      expect(plain.headers.get("content-security-policy")).not.toContain("google");
+      expect((await app.request(GTAG.configPath)).status).toBe(404);
+      expect(() => testConfig({ GA_MEASUREMENT_ID: "UA-1234-1" })).toThrow(/GA_MEASUREMENT_ID/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

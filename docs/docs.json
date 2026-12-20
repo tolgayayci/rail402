@@ -55,6 +55,11 @@
   "seo": {
     "indexing": "all"
   },
+  "integrations": {
+    "ga4": {
+      "measurementId": "G-Q36YC8GLSH"
+    }
+  },
   "navigation": {
     "global": {
       "anchors": [

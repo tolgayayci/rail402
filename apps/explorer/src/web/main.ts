@@ -102,6 +102,7 @@ async function main(): Promise<void> {
     statusUrl: config.statusUrl,
     publicUrl: config.publicUrl,
     analyticsSiteId: config.analyticsSiteId,
+    gaMeasurementId: config.gaMeasurementId,
     metrics,
   });
   const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host });

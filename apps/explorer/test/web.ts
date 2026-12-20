@@ -317,6 +317,7 @@ export function testApp(options: {
   ratePerMinute?: number;
   maxInFlight?: number;
   analyticsSiteId?: string;
+  gaMeasurementId?: string;
   now?: () => number;
 }) {
   const network: ServedNetwork = {
@@ -339,6 +340,7 @@ export function testApp(options: {
     ...(options.trustedProxyHops === undefined ? {} : { trustedProxyHops: options.trustedProxyHops }),
     ...(options.maxInFlight === undefined ? {} : { maxInFlight: options.maxInFlight }),
     ...(options.analyticsSiteId === undefined ? {} : { analyticsSiteId: options.analyticsSiteId }),
+    ...(options.gaMeasurementId === undefined ? {} : { gaMeasurementId: options.gaMeasurementId }),
   });
 }
 

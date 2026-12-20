@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Google Analytics 4:** the landing page, status page and docs report to Google Analytics 4. The Playground
+  (`GA_MEASUREMENT_ID`) and Explorer (`EXPLORER_GA_MEASUREMENT_ID`) load it when the setting is given: pages
+  load Google's `gtag.js` and a same-origin file that starts it, and the content security policy adds only
+  Google's GA4 origins, still without inline script. GA4 sets first-party cookies. It runs beside the
+  cookie-free page analytics, which are unchanged.
+
 ## 0.5.12 — 2026-12-06
 
 Security updates only; the npm packages stay at 0.5.7.

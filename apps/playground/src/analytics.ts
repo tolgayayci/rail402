@@ -20,3 +20,44 @@ export function trackerTag(siteId: string, publicUrl: string): string {
     `crossorigin="anonymous" data-website-id="${siteId}" data-domains="${host}"></script>`
   );
 }
+
+/**
+ * Optional Google Analytics 4, loaded only when `GA_MEASUREMENT_ID` is set. The page loads Google's
+ * `gtag.js` and a short same-origin file that starts it, so the policy still allows no inline script.
+ * Unlike the tracker above, Google serves `gtag.js` unpinned and it sets first-party cookies.
+ * Without a measurement id the page, its policy and the server are exactly as before.
+ */
+export const GTAG = Object.freeze({
+  /** The script's origin; its events go to the Google origins below. */
+  origin: "https://www.googletagmanager.com",
+  configPath: "/gtag-config.js",
+  /** The origins Google lists for a GA4 Content-Security-Policy. */
+  scriptOrigins: ["https://*.googletagmanager.com"],
+  connectOrigins: [
+    "https://*.google-analytics.com",
+    "https://*.analytics.google.com",
+    "https://*.googletagmanager.com",
+  ],
+  imgOrigins: ["https://*.google-analytics.com", "https://*.googletagmanager.com"],
+});
+
+/** A GA4 measurement id: `G-` and upper-case letters and digits. */
+export const MEASUREMENT_ID = /^G-[A-Z0-9]{4,20}$/;
+
+/** The tags the server adds to the page's head: Google's loader, then the same-origin config file. */
+export function gtagTags(measurementId: string): string {
+  return (
+    `<script async src="${GTAG.origin}/gtag/js?id=${measurementId}"></script>` +
+    `<script src="${GTAG.configPath}"></script>`
+  );
+}
+
+/** The same-origin file that queues GA4's start and configuration for `gtag.js`. */
+export function gtagConfigScript(measurementId: string): string {
+  return (
+    "window.dataLayer = window.dataLayer || [];\n" +
+    "function gtag() { window.dataLayer.push(arguments); }\n" +
+    'gtag("js", new Date());\n' +
+    `gtag("config", ${JSON.stringify(measurementId)});\n`
+  );
+}

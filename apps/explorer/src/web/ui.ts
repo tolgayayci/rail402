@@ -1,4 +1,4 @@
-import { TRACKER, TRACKER_SRC, type Analytics } from "./analytics.ts";
+import { GTAG, TRACKER, TRACKER_SRC, type Analytics } from "./analytics.ts";
 import { FAVICON_HREF, SCRIPT, STYLESHEET } from "./assets.ts";
 import { h, type Child, type Node } from "./components.ts";
 import { groupThousands, type NetworkView } from "./format.ts";
@@ -203,7 +203,7 @@ export function page(shell: PageShell, ...content: Child[]): string {
             h("link", { rel: "stylesheet", href: STYLESHEET.path }),
             h("link", { rel: "icon", href: FAVICON_HREF, type: "image/svg+xml" }),
             h("script", { src: SCRIPT.path, defer: true }),
-            shell.analytics === undefined
+            shell.analytics?.siteId === undefined
               ? null
               : h("script", {
                   defer: true,
@@ -213,6 +213,15 @@ export function page(shell: PageShell, ...content: Child[]): string {
                   "data-website-id": shell.analytics.siteId,
                   "data-domains": shell.analytics.host,
                 }),
+            shell.analytics?.gaMeasurementId === undefined
+              ? null
+              : [
+                  h("script", {
+                    async: true,
+                    src: `${GTAG.origin}/gtag/js?id=${shell.analytics.gaMeasurementId}`,
+                  }),
+                  h("script", { src: GTAG.configPath }),
+                ],
           ]
         : h("style", null, inlineStylesheet()),
     ),

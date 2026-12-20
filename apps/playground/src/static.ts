@@ -45,8 +45,17 @@ export interface StaticFile {
 export class StaticSite {
   private readonly files = new Map<string, StaticFile>();
 
-  /** `headHtml`, when given, is added to index.html before `</head>` (the optional analytics tag). */
-  constructor(root: string, options: { readonly headHtml?: string } = {}) {
+  /**
+   * `headHtml`, when given, is added to index.html before `</head>` (the optional analytics tags);
+   * `extraFiles` are served beside the built files and revalidated on every load.
+   */
+  constructor(
+    root: string,
+    options: {
+      readonly headHtml?: string;
+      readonly extraFiles?: readonly { readonly url: string; readonly body: string; readonly type: string }[];
+    } = {},
+  ) {
     let total = 0;
     for (const path of walk(root)) {
       const type = TYPES[extname(path).toLowerCase()];
@@ -67,6 +76,16 @@ export class StaticSite {
         cacheControl: url.startsWith("/assets/")
           ? "public, max-age=31536000, immutable, no-transform"
           : "no-cache, no-transform",
+      });
+    }
+    for (const extra of options.extraFiles ?? []) {
+      if (this.files.has(extra.url)) throw new Error(`${extra.url} is already a built file`);
+      const body = Buffer.from(extra.body);
+      this.files.set(extra.url, {
+        body,
+        type: extra.type,
+        etag: `"${createHash("sha256").update(body).digest("base64url").slice(0, 27)}"`,
+        cacheControl: "no-cache, no-transform",
       });
     }
   }

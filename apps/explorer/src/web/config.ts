@@ -11,6 +11,7 @@ import {
   secret,
   type Env,
 } from "../config.ts";
+import { MEASUREMENT_ID } from "./analytics.ts";
 import { BAZAAR_ACCESS_KEY } from "./bazaar.ts";
 import { lookupBudget, type LookupBudget } from "./live-lookup.ts";
 
@@ -67,6 +68,8 @@ export interface WebConfig {
   readonly holdingsPerMinute: number;
   /** The page analytics site id (`EXPLORER_ANALYTICS_SITE_ID`); pages load no tracker when unset. */
   readonly analyticsSiteId: string | undefined;
+  /** The Google Analytics 4 measurement id (`EXPLORER_GA_MEASUREMENT_ID`); pages load no GA4 when unset. */
+  readonly gaMeasurementId: string | undefined;
 }
 
 const DEFAULT_RPC: Readonly<Record<IndexNetwork, string | undefined>> = {
@@ -228,6 +231,7 @@ export function webConfig(env: Env): WebConfig {
     bazaarCacheSeconds: integer(env, "EXPLORER_BAZAAR_CACHE_SECONDS", 60, 1) ?? 60,
     holdingsPerMinute: integer(env, "EXPLORER_HOLDINGS_PER_MINUTE", 30, 1) ?? 30,
     analyticsSiteId: analyticsSiteId(env),
+    gaMeasurementId: gaMeasurementId(env),
   };
 }
 
@@ -241,4 +245,17 @@ function analyticsSiteId(env: Env): string | undefined {
     throw new ExplorerConfigError("config_invalid", "EXPLORER_ANALYTICS_SITE_ID must be a site id (a UUID)");
   }
   return value.toLowerCase();
+}
+
+/** `EXPLORER_GA_MEASUREMENT_ID`: a GA4 measurement id (`G-…`) or unset. */
+function gaMeasurementId(env: Env): string | undefined {
+  const value = env["EXPLORER_GA_MEASUREMENT_ID"];
+  if (value === undefined || value === "") return undefined;
+  if (!MEASUREMENT_ID.test(value)) {
+    throw new ExplorerConfigError(
+      "config_invalid",
+      "EXPLORER_GA_MEASUREMENT_ID must be a GA4 measurement id (G-…)",
+    );
+  }
+  return value;
 }

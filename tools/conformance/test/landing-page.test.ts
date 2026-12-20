@@ -18,6 +18,12 @@ const html = pages[0]?.[1] ?? "";
 const script = readFileSync(join(site, "landing.js"), "utf8");
 const policyOf = (page: string): string =>
   /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/.exec(page)?.[1] ?? "";
+/** Google Analytics 4's origins, as Google lists them for a Content-Security-Policy. */
+const GA4 = {
+  script: "https://*.googletagmanager.com",
+  img: "https://*.google-analytics.com https://*.googletagmanager.com",
+  connect: "https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com",
+};
 const hrefs = [...html.matchAll(/\shref="(https:[^"]+)"/g)].map((match) => match[1] ?? "");
 
 /** The parts of the simulated DOM the test reads; the project compiles without the DOM library. */
@@ -41,12 +47,21 @@ describe("the landing page", () => {
     for (const [name, page] of pages) {
       const policy = policyOf(page);
       expect(policy, name).toMatch(
-        /^default-src 'self'; script-src '(self|none)'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'$/,
+        name === "404.html"
+          ? /^default-src 'self'; script-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'$/
+          : new RegExp(
+              `^default-src 'self'; script-src 'self' ${GA4.script}; style-src 'self'; font-src 'self'; img-src 'self' ${GA4.img}; connect-src ${GA4.connect}; object-src 'none'; base-uri 'none'; form-action 'none'$`.replace(
+                /[*.?]/g,
+                (c) => `\\${c}`,
+              ),
+            ),
       );
       expect(page, name).not.toMatch(/<style\b|\sstyle\s*=|\son[a-z]+\s*=/i);
       for (const [, attrs, body] of page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
         expect(body?.trim(), name).toBe("");
-        expect(attrs, name).toMatch(/^ src="landing\.js" defer$/);
+        expect(attrs, name).toMatch(
+          /^ (src="landing\.js" defer|src="gtag-config\.js"|async src="https:\/\/www\.googletagmanager\.com\/gtag\/js\?id=G-[A-Z0-9]{4,20}")$/,
+        );
       }
     }
     expect(script).not.toMatch(/innerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);

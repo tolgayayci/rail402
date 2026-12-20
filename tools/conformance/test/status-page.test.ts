@@ -13,7 +13,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const site = join(import.meta.dirname, "../../../deploy/status/site");
 const html = readFileSync(join(site, "index.html"), "utf8");
 const checks = readFileSync(join(site, "../upptimerc.yml"), "utf8");
-const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)];
+const allScripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)];
+/** Google Analytics 4's loader: the one external script, beside the page's one inline script. */
+const GTAG = /^ async src="https:\/\/www\.googletagmanager\.com\/gtag\/js\?id=G-[A-Z0-9]{4,20}"$/;
+const external = allScripts.filter((match) => GTAG.test(match[1] ?? "") && (match[2] ?? "").trim() === "");
+const scripts = allScripts.filter((match) => !external.includes(match));
+/** Google Analytics 4's origins, as Google lists them for a Content-Security-Policy. */
+const GA4 = {
+  script: "https://*.googletagmanager.com",
+  img: "https://*.google-analytics.com https://*.googletagmanager.com",
+  connect: "https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com",
+};
 const policy = /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/.exec(html)?.[1] ?? "";
 
 /** The parts of the simulated DOM the test reads; the project compiles without the DOM library. */
@@ -85,23 +95,31 @@ afterEach(() => {
 });
 
 describe("the status page", () => {
-  it("allows its one inline script by hash and nothing else", () => {
+  it("allows its one inline script by hash and nothing else but Google Analytics 4", () => {
+    expect(external).toHaveLength(1);
     expect(scripts).toHaveLength(1);
     expect(scripts[0]?.[1]?.trim()).toBe("");
     const hash = createHash("sha256")
       .update(scripts[0]?.[2] ?? "", "utf8")
       .digest("base64");
-    expect(policy).toContain(`script-src 'sha256-${hash}'`);
+    expect(policy).toContain(`script-src 'sha256-${hash}' ${GA4.script};`);
     expect(policy).toMatch(/default-src 'self'/);
     expect(policy).toMatch(/object-src 'none'; base-uri 'none'; form-action 'none'/);
     expect(policy).not.toMatch(/unsafe-eval|script-src[^;]*unsafe-inline/);
   });
 
-  it("loads its styles, fonts and images from its own origin only", () => {
-    for (const directive of ["style-src 'self'", "font-src 'self'", "img-src 'self'", "connect-src 'self'"]) {
+  it("loads its styles, fonts and images from its own origin, and only GA4 from elsewhere", () => {
+    for (const directive of [
+      "style-src 'self'",
+      "font-src 'self'",
+      `img-src 'self' ${GA4.img}`,
+      `connect-src 'self' ${GA4.connect}`,
+    ]) {
       expect(policy).toContain(`${directive};`);
     }
-    expect(policy).not.toMatch(/https?:|unsafe-inline|data:/);
+    // Google Analytics 4's origins are the only other origins it names.
+    const others = policy.replaceAll(GA4.connect, "").replaceAll(GA4.img, "").replaceAll(GA4.script, "");
+    expect(others).not.toMatch(/https?:|unsafe-inline|data:/);
     // Inline styles would need 'unsafe-inline'; inline handlers are refused at install.
     expect(html).not.toMatch(/<style\b|\sstyle\s*=|\son[a-z]+\s*=/i);
     const local = [...html.matchAll(/\s(?:href|src)="([^"#:]+)"/g)].map((match) => match[1] ?? "");

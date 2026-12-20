@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'self'; script-src 'self' https://*.googletagmanager.com; style-src 'self'; font-src 'self'; img-src 'self' https://*.google-analytics.com https://*.googletagmanager.com; connect-src https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light" />
@@ -43,6 +43,8 @@
     <link rel="stylesheet" href="design/rail402.css" />
     <link rel="stylesheet" href="landing.css" />
     <script src="landing.js" defer></script>
+    <script src="gtag-config.js"></script>
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-Q36YC8GLSH"></script>
   </head>
   <body>
     <div class="l" data-theme="light">

@@ -1,5 +1,5 @@
 import type { MiddlewareHandler } from "hono";
-import { TRACKER } from "./analytics.ts";
+import { GTAG, TRACKER } from "./analytics.ts";
 
 /**
  * The Explorer's Content-Security-Policy: its own stylesheet and script only, no plugins, no base
@@ -16,11 +16,36 @@ export const CONTENT_SECURITY_POLICY =
 export const ANALYTICS_CONTENT_SECURITY_POLICY = `default-src 'self'; script-src 'self' ${TRACKER.origin}; connect-src 'self' ${TRACKER.origin}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`;
 
 /**
+ * The policy for the analytics that are on: the Veristar gateway (`EXPLORER_ANALYTICS_SITE_ID`) and
+ * Google's GA4 origins (`EXPLORER_GA_MEASUREMENT_ID`). With neither, the strict policy above.
+ */
+export function contentSecurityPolicy(
+  options: { readonly analytics?: boolean; readonly ga?: boolean } = {},
+): string {
+  const veristar = options.analytics === true;
+  const ga = options.ga === true;
+  if (!ga) return veristar ? ANALYTICS_CONTENT_SECURITY_POLICY : CONTENT_SECURITY_POLICY;
+  const list = (origins: readonly string[]) => ["'self'", ...origins].join(" ");
+  return [
+    "default-src 'self'",
+    `script-src ${list([...(veristar ? [TRACKER.origin] : []), ...GTAG.scriptOrigins])}`,
+    `connect-src ${list([...(veristar ? [TRACKER.origin] : []), ...GTAG.connectOrigins])}`,
+    `img-src ${list(GTAG.imgOrigins)}`,
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+    "form-action 'self'",
+  ].join("; ");
+}
+
+/**
  * Security headers on every response. `no-transform` keeps a proxy in front from rewriting pages or
  * injecting scripts the policy would block.
  */
-export function securityHeaders(options: { readonly analytics?: boolean } = {}): MiddlewareHandler {
-  const policy = options.analytics === true ? ANALYTICS_CONTENT_SECURITY_POLICY : CONTENT_SECURITY_POLICY;
+export function securityHeaders(
+  options: { readonly analytics?: boolean; readonly ga?: boolean } = {},
+): MiddlewareHandler {
+  const policy = contentSecurityPolicy(options);
   return async (c, next) => {
     await next();
     c.header("Content-Security-Policy", policy);
