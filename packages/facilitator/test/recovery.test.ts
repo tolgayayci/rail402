@@ -124,8 +124,9 @@ describe("recorded settlements past their time bound", () => {
     expect(stored?.state).toBe("submitted");
     expect(stored?.response).toBeUndefined();
     expect(await ledger.unfinished(NETWORK)).toHaveLength(1);
-    // The channel stays leased: its sequence may have been consumed by the unproven transaction.
-    expect(await channels.inUse()).toBe(1);
+    // The channel is given back: past their time bound the bytes can never apply, and whether they used
+    // the sequence number is read from the account by the next settlement.
+    expect(await channels.inUse()).toBe(0);
     // Rebroadcasting bytes past their time bound can only be refused, and a refusal proves nothing.
     expect(sendTransaction).not.toHaveBeenCalled();
     expect(events.filter(([name]) => name === "reconciled")).toEqual([

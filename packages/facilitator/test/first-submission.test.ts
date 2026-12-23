@@ -40,6 +40,7 @@ import {
   PASSPHRASE,
   TOKEN,
   channel,
+  consumingMeta,
   contractEvent,
   errorEvent,
   policy,
@@ -762,9 +763,89 @@ function copyOf(envelopeXdr: string, ledgerSeq: number): rpc.Api.TransactionInfo
     applicationOrder: 1,
     feeBump: true,
     envelopeXdr: bump.toEnvelope(),
+    resultMetaXdr: consumingMeta(bump.toEnvelope()),
     txHash: "d".repeat(64),
     events: { transactionEventsXdr: [], contractEventsXdr: [[transfer.event()]] },
   } as unknown as rpc.Api.TransactionInfo;
+}
+
+/** The payer's authorization entry of a signed settlement envelope. */
+function payerEntryOf(envelopeXdr: string): xdr.SorobanAuthorizationEntry {
+  const bump = TransactionBuilder.fromXDR(envelopeXdr, PASSPHRASE) as FeeBumpTransaction;
+  const operation = bump.innerTransaction.operations[0];
+  const entry = operation?.type === "invokeHostFunction" ? operation.auth?.[0] : undefined;
+  if (entry === undefined) throw new Error("no authorization entry");
+  return entry;
+}
+
+/** The same entry with other credentials or another invocation. */
+function entryWith(
+  entry: xdr.SorobanAuthorizationEntry,
+  change: {
+    readonly nonce?: bigint;
+    readonly functionName?: string;
+    readonly wrap?: "v2" | "delegates";
+  },
+): xdr.SorobanAuthorizationEntry {
+  const copy = xdr.SorobanAuthorizationEntry.fromXDR(entry.toXDR());
+  const credentials = copy.credentials().address();
+  if (change.nonce !== undefined) credentials.nonce(xdr.Int64.fromString(change.nonce.toString()));
+  if (change.functionName !== undefined) {
+    copy.rootInvocation().function().contractFn().functionName(change.functionName);
+  }
+  if (change.wrap === "v2") {
+    copy.credentials(xdr.SorobanCredentials.sorobanCredentialsAddressV2(credentials));
+  } else if (change.wrap === "delegates") {
+    copy.credentials(
+      xdr.SorobanCredentials.sorobanCredentialsAddressWithDelegates(
+        new xdr.SorobanAddressCredentialsWithDelegates({ addressCredentials: credentials, delegates: [] }),
+      ),
+    );
+  }
+  return copy;
+}
+
+/**
+ * A successful transaction that lists `auth` instead, consumed the payer's `nonces`, and made
+ * `transfers` transfers with the terms of the signed one.
+ */
+function landedWith(
+  envelopeXdr: string,
+  ledgerSeq: number,
+  payer: string,
+  options: {
+    readonly auth: xdr.SorobanAuthorizationEntry[];
+    readonly nonces: readonly bigint[];
+    readonly transfers: number;
+  },
+): rpc.Api.TransactionInfo {
+  const copy = copyOf(envelopeXdr, ledgerSeq);
+  const bump = TransactionBuilder.fromXDR(envelopeXdr, PASSPHRASE) as FeeBumpTransaction;
+  const envelope = bump.toEnvelope();
+  envelope
+    .feeBump()
+    .tx()
+    .innerTx()
+    .v1()
+    .tx()
+    .operations()[0]
+    ?.body()
+    .invokeHostFunctionOp()
+    .auth(options.auth);
+  const [transfer] = copy.events.contractEventsXdr.flat();
+  if (transfer === undefined) throw new Error("no transfer event");
+  return {
+    ...copy,
+    envelopeXdr: envelope,
+    resultMetaXdr: consumingMeta(
+      envelope,
+      options.nonces.map((nonce) => ({ address: payer, nonce })),
+    ),
+    events: {
+      ...copy.events,
+      contractEventsXdr: [Array.from({ length: options.transfers }, () => transfer)],
+    },
+  };
 }
 
 /** A scheme whose first broadcast was refused while a copy of the payer's authorization had landed. */
@@ -1153,5 +1234,163 @@ describe("an exact settlement whose own transaction failed on chain", () => {
     expect(await ledger.find(intent.key)).toMatchObject({ state: "submitted", channelReleased: true });
     expect(looks).toBeGreaterThan(3);
     expect(server.sent).toHaveLength(0);
+  });
+});
+
+/**
+ * The transaction that consumed the payer's nonce decides what became of the payment: it must have used
+ * the signed authorization, not only list it, and a transfer another payment made is not this one's.
+ */
+describe("a settlement whose authorization another transaction consumed", () => {
+  const usedNonce = () => [errorEvent(xdr.ScError.sceAuth(xdr.ScErrorCode.scecExistingValue()))];
+
+  /** Fails Rail402's transaction on its used nonce after `landed` consumed it. */
+  const consumedBy = async (
+    landed: (envelope: string, ledger: number, payer: string) => rpc.Api.TransactionInfo,
+    options: Parameters<typeof setup>[0] = {},
+  ) => {
+    const context = setup({ reconcileIdleMs: 0, ...options });
+    const { server, engine, intent, payer } = context;
+    const result = await engine.execute(
+      intent,
+      acceptedAtFirstSend(payer, (signed) => {
+        server.status = "FAILED";
+        server.failureEvents = usedNonce();
+        server.nonceConsumedIn = server.ledger - 1;
+        server.transactions = [landed(signed, server.ledger - 1, payer)];
+      }),
+    );
+    return { ...context, result, record: await context.ledger.find(intent.key) };
+  };
+
+  it("is not paid by the transfer of another payment that only listed its authorization", async () => {
+    const { result, record, channels } = await consumedBy((envelope, ledgerSeq, payer) => {
+      const signed = payerEntryOf(envelope);
+      return landedWith(envelope, ledgerSeq, payer, {
+        // Another payment (nonce 8) made the only transfer; this one's nonce went to another call.
+        auth: [entryWith(signed, { nonce: 8n }), signed, entryWith(signed, { functionName: "approve" })],
+        nonces: [7n, 8n],
+        transfers: 1,
+      });
+    });
+    expect(result).toMatchObject({
+      success: false,
+      errorReason: "invalid_exact_stellar_payload_nonce_already_used",
+    });
+    expect(record?.state).toBe("failed");
+    expect(await channels.inUse()).toBe(0);
+  });
+
+  it("is not paid when the consuming transaction used the nonce for something else", async () => {
+    const { result, record } = await consumedBy((envelope, ledgerSeq, payer) =>
+      landedWith(envelope, ledgerSeq, payer, {
+        auth: [entryWith(payerEntryOf(envelope), { functionName: "approve" })],
+        nonces: [7n],
+        transfers: 1,
+      }),
+    );
+    expect(result).toMatchObject({ success: false });
+    expect(record?.state).toBe("failed");
+  });
+
+  it("is not decided by a transaction that lists the authorization without consuming it", async () => {
+    const { result, record } = await consumedBy((envelope, ledgerSeq, payer) =>
+      landedWith(envelope, ledgerSeq, payer, { auth: [payerEntryOf(envelope)], nonces: [], transfers: 1 }),
+    );
+    expect(result).toMatchObject({ success: false });
+    expect(record).toMatchObject({ state: "failed", settledBy: "rail402" });
+  });
+
+  it("is paid twice over by one transaction that consumed both nonces and made both transfers", async () => {
+    const { result, record } = await consumedBy((envelope, ledgerSeq, payer) => {
+      const signed = payerEntryOf(envelope);
+      return landedWith(envelope, ledgerSeq, payer, {
+        auth: [signed, entryWith(signed, { nonce: 8n })],
+        nonces: [7n, 8n],
+        transfers: 2,
+      });
+    });
+    expect(result).toMatchObject({ success: true, transaction: "d".repeat(64) });
+    expect(record).toMatchObject({ state: "succeeded", settledBy: "third_party" });
+  });
+
+  it("waits for an operator, without its channel, when which entry was used cannot be told", async () => {
+    const { result, record, channels } = await consumedBy((envelope, ledgerSeq, payer) => {
+      const signed = payerEntryOf(envelope);
+      return landedWith(envelope, ledgerSeq, payer, {
+        auth: [signed, entryWith(signed, { functionName: "approve" })],
+        nonces: [7n],
+        transfers: 1,
+      });
+    });
+    expect(result).toMatchObject({ success: false, errorReason: "settlement_pending" });
+    expect(record).toMatchObject({ state: "submitted", channelReleased: true });
+    expect(await channels.acquire(0)).toBe(channel.publicKey());
+  });
+
+  it.each(["v2", "delegates"] as const)("is paid by a copy with its credentials as %s", async (wrap) => {
+    const { result, record } = await consumedBy((envelope, ledgerSeq, payer) =>
+      landedWith(envelope, ledgerSeq, payer, {
+        auth: [entryWith(payerEntryOf(envelope), { wrap })],
+        nonces: [7n],
+        transfers: 1,
+      }),
+    );
+    expect(result).toMatchObject({ success: true });
+    expect(record).toMatchObject({ state: "succeeded", settledBy: "third_party" });
+  });
+
+  it("gives its channel back when it expires after its nonce was spent elsewhere", async () => {
+    const { server, ledger, channels, engine, intent, payer } = setup({ reconcileIdleMs: 0 });
+    await engine.execute(
+      intent,
+      acceptedAtFirstSend(payer, () => undefined),
+    );
+    // Never included; its bounds pass, and an unidentified transaction consumed the nonce.
+    server.ledger += 5;
+    server.latestLedgerCloseTime = Math.floor(Date.now() / 1_000) + 3_600;
+    server.nonceConsumedIn = server.ledger - 1;
+    expect(await engine.reconcile()).toBe(0);
+    expect(await ledger.find(intent.key)).toMatchObject({ state: "submitted", channelReleased: true });
+    expect(await channels.acquire(0)).toBe(channel.publicKey());
+  });
+
+  it("ignores a used-nonce error that a contract wrote, or that names another address", async () => {
+    const contract = StrKey.encodeContract(Buffer.alloc(32, 7));
+    const error = xdr.ScVal.scvError(xdr.ScError.sceAuth(xdr.ScErrorCode.scecExistingValue()));
+    const forged = contractEvent(contract, [xdr.ScVal.scvSymbol("error"), error], xdr.ScVal.scvVoid());
+    const delegate = usedNonce();
+    delegate[0]
+      ?.event()
+      .body()
+      .v0()
+      .data(
+        xdr.ScVal.scvVec([
+          xdr.ScVal.scvString("nonce already exists for address"),
+          new Address(Keypair.random().publicKey()).toScVal(),
+        ]),
+      );
+    for (const events of [[forged], delegate]) {
+      const { server, ledger, channels, engine, intent, payer } = setup({
+        reconcileIdleMs: 0,
+        payer: contract,
+      });
+      const result = await engine.execute(
+        intent,
+        acceptedAtFirstSend(payer, () => {
+          server.status = "FAILED";
+          server.failureEvents = events;
+        }),
+      );
+      expect(result).toMatchObject({ success: false, errorReason: "settlement_pending" });
+      expect(await ledger.find(intent.key)).toMatchObject({ state: "submitted", channelReleased: true });
+      expect(await channels.acquire(0)).toBe(channel.publicKey());
+      // Nothing carried the authorization until it expired: the settlement ends as failed.
+      server.ledger = EXPIRATION + 1;
+      expect(await engine.reconcile()).toBe(1);
+      const record = await ledger.find(intent.key);
+      expect(record?.state).toBe("failed");
+      expect(record?.response?.errorReason).not.toBe("invalid_exact_stellar_payload_nonce_already_used");
+    }
   });
 });

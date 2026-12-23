@@ -20,6 +20,8 @@ export function hostErrors(events: readonly xdr.DiagnosticEvent[]): HostError[] 
   for (const diagnostic of events) {
     try {
       const event = diagnostic.event();
+      // A contract can publish an event shaped like a host error; only the host emits diagnostic events.
+      if (event.type() !== xdr.ContractEventType.diagnostic()) continue;
       const body = event.body().v0();
       const [topic, errorTopic] = body.topics();
       if (topic?.switch() !== xdr.ScValType.scvSymbol() || topic.sym().toString() !== "error") continue;
@@ -60,6 +62,16 @@ export function hostErrors(events: readonly xdr.DiagnosticEvent[]): HostError[] 
   return errors;
 }
 
+/**
+ * Whether a host error says that `address` had already used its authorization's nonce. The host names
+ * the address in the error; one that names another (a delegated signer's, say) is not about this one.
+ */
+export function usedNonceOf(error: HostError, address: string): boolean {
+  if (error.type !== "Auth" || error.code !== "ExistingValue") return false;
+  const named = error.args.find((arg) => typeof arg === "string");
+  return named === undefined || named === address;
+}
+
 export interface TransferContext {
   readonly asset: string;
   readonly from: string;
@@ -97,7 +109,7 @@ export function classifyTransferFailure(
   }
 
   for (const error of errors) {
-    if (error.type === "Auth" && error.code === "ExistingValue") {
+    if (usedNonceOf(error, context.from)) {
       return {
         code: "invalid_exact_stellar_payload_nonce_already_used",
         reason: "This authorization's nonce has already been consumed on-chain.",

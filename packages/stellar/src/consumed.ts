@@ -1,6 +1,6 @@
 import { Address, xdr, type rpc } from "@stellar/stellar-sdk";
 import { UnsupportedMetaError } from "./transfers.ts";
-import { credentialAddressOf } from "./upto.ts";
+import { addressCredentialsOf, credentialAddressOf } from "./upto.ts";
 
 /**
  * Proof that a transaction used one particular signed authorization.
@@ -13,20 +13,36 @@ import { credentialAddressOf } from "./upto.ts";
  * (never required by the invoked contracts) leaves the nonce unconsumed and proves nothing.
  */
 
-/** The payer's address-credential authorization entry with this nonce in the envelope (fee bump unwrapped). */
+/**
+ * Every address-credential authorization entry of the payer in the envelope (fee bump unwrapped), with
+ * this nonce when one is given. The host ignores entries nothing required, so an envelope can list several with one
+ * nonce, of which at most one was used.
+ */
+export function authorizationEntriesIn(
+  envelope: xdr.TransactionEnvelope,
+  payer: string,
+  nonce?: bigint,
+): xdr.SorobanAuthorizationEntry[] {
+  const entries: xdr.SorobanAuthorizationEntry[] = [];
+  for (const operation of operationsOf(envelope)) {
+    const body = operation.body();
+    if (body.switch() !== xdr.OperationType.invokeHostFunction()) continue;
+    for (const entry of body.invokeHostFunctionOp().auth()) {
+      if (credentialAddressOf(entry) !== payer) continue;
+      if (nonce === undefined || addressCredentialsOf(entry)?.nonce().toBigInt() === nonce)
+        entries.push(entry);
+    }
+  }
+  return entries;
+}
+
+/** The first of `authorizationEntriesIn`. */
 export function authorizationEntryIn(
   envelope: xdr.TransactionEnvelope,
   payer: string,
   nonce: bigint,
 ): xdr.SorobanAuthorizationEntry | undefined {
-  for (const operation of operationsOf(envelope)) {
-    const body = operation.body();
-    if (body.switch() !== xdr.OperationType.invokeHostFunction()) continue;
-    for (const entry of body.invokeHostFunctionOp().auth()) {
-      if (credentialAddressOf(entry) === payer && entryNonce(entry) === nonce) return entry;
-    }
-  }
-  return undefined;
+  return authorizationEntriesIn(envelope, payer, nonce)[0];
 }
 
 /**
@@ -34,7 +50,7 @@ export function authorizationEntryIn(
  * Throws `UnsupportedMetaError` for a meta version this package does not read.
  */
 export function consumedNonceIn(
-  transaction: rpc.Api.GetSuccessfulTransactionResponse,
+  transaction: Pick<rpc.Api.GetSuccessfulTransactionResponse, "resultMetaXdr">,
   payer: string,
   nonce: bigint,
 ): boolean {
@@ -77,18 +93,6 @@ export function consumedAuthorization(
     return undefined;
   }
   return entry !== undefined && consumedNonceIn(transaction, payer, nonce) ? entry : undefined;
-}
-
-function entryNonce(entry: xdr.SorobanAuthorizationEntry): bigint | undefined {
-  const credentials = entry.credentials();
-  switch (credentials.switch()) {
-    case xdr.SorobanCredentialsType.sorobanCredentialsAddress():
-      return credentials.address().nonce().toBigInt();
-    case xdr.SorobanCredentialsType.sorobanCredentialsAddressV2():
-      return credentials.addressV2().nonce().toBigInt();
-    default:
-      return undefined;
-  }
 }
 
 function operationsOf(envelope: xdr.TransactionEnvelope): xdr.Operation[] {

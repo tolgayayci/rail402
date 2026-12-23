@@ -28,8 +28,11 @@ import {
   type SettlementRecord,
 } from "@rail402.dev/facilitator";
 import {
+  CAP,
   CONTRACT,
   FakeServer,
+  consumingMeta,
+  contractEvent,
   NETWORK,
   PASSPHRASE,
   authority,
@@ -121,6 +124,7 @@ function thirdParty(record: SettlementRecord, amount: bigint, ledgerSeq: number)
     applicationOrder: 1,
     feeBump: true,
     envelopeXdr: envelope.toEnvelope(),
+    resultMetaXdr: consumingMeta(envelope.toEnvelope()),
     txHash: "d".repeat(64),
     events: {
       transactionEventsXdr: [],
@@ -453,7 +457,8 @@ describe("recorded upto settlements whose own hash reads NOT_FOUND", () => {
     server.nonceConsumedIn = server.ledger - 1;
     expect(await engine.reconcile()).toBe(0);
     expect((await ledger.get(record.id))?.state).toBe("submitted");
-    expect(await channels.inUse()).toBe(1);
+    // Its bytes can never apply any more: only the payment's outcome waits, not the channel.
+    expect(await channels.inUse()).toBe(0);
   });
 
   it("stay unresolved past the expiration ledger when the RPC no longer retains the claim's ledgers", async () => {
@@ -691,7 +696,7 @@ describe("recorded upto settlements past their bounds, read from an RPC behind t
     server.entriesLedger = landedIn - 1;
     expect(await engine.reconcile()).toBe(0);
     expect((await ledger.get(record.id))?.state).toBe("submitted");
-    expect(await channels.inUse()).toBe(1);
+    expect(await channels.inUse()).toBe(0);
 
     // Once the reads reach the ledger bound, the other fee bump is found: the payment settled.
     const foreign = foreignFeeBump(record, landedIn, maxLedger + 1);
@@ -828,7 +833,8 @@ describe("recorded settlements whose own transaction failed, searched from an RP
     server.nonceEntriesLedger = server.ledger - 2;
     expect(await engine.reconcile()).toBe(0);
     expect((await ledger.get(record.id))?.state).toBe("submitted");
-    expect(await channels.inUse()).toBe(1);
+    // The failed transaction used the channel's sequence number: the channel serves again at once.
+    expect(await channels.inUse()).toBe(0);
 
     // The next pass reads the failure again and searches with reads that have caught up.
     server.nonceEntriesLedger = undefined;
@@ -950,19 +956,80 @@ describe("recorded settlements whose own transaction failed, searched from an RP
     });
   });
 
-  it("leave a used-nonce failure unresolved when its nonce reads unused at the ledger it failed in", async () => {
+  it("leave a used-nonce failure unresolved when its nonce reads unused past the authorization's expiration", async () => {
     const counts: number[] = [];
-    const { server, ledger, engine, record } = await pendingSettlement(250_000n, {
+    const { server, ledger, engine, channels, record } = await pendingSettlement(250_000n, {
       ...silentObserver,
       unresolvable: (_network, count) => counts.push(count),
     });
-    // The failure proves the nonce was consumed by this ledger; a current read showing it unused can
-    // only mean its entry lapsed, and the transaction that consumed it can no longer be found from it.
+    // The failure says the nonce was consumed; read unused past the expiration, its entry may have
+    // lapsed, and the transaction that consumed it can no longer be found from it.
     failedWith(server, [nonceUsed()]);
+    server.nonceEntriesLedger = boundsOf(record).expiration + 1;
     server.transactions = [thirdParty(record, 250_000n, server.ledger - 1)];
     expect(await engine.reconcile()).toBe(0);
     expect((await ledger.get(record.id))?.state).toBe("submitted");
     expect(counts).toEqual([1]);
+    expect(await channels.inUse()).toBe(0);
+  });
+
+  it("finish a used-nonce failure whose nonce reads unused while its entry could not have lapsed", async () => {
+    const { server, ledger, engine, channels, record } = await pendingSettlement();
+    // A used nonce's entry lives at least until the authorization expires: the error was about another
+    // address, or a contract wrote it. Only Rail402's own transaction could have settled the payment.
+    failedWith(server, [nonceUsed()]);
+    expect(await engine.reconcile()).toBe(1);
+    expect((await ledger.get(record.id))?.state).toBe("failed");
+    expect(await channels.inUse()).toBe(0);
+  });
+
+  it("refuse another settlement of the same payer, recipient and token as proof", async () => {
+    const { server, ledger, engine, record } = await pendingSettlement();
+    // The payer's nonce was consumed beside a settlement whose terms name another facilitator.
+    failedWith(server, [nonceUsed()]);
+    server.nonceConsumedIn = server.ledger - 1;
+    const other = thirdParty(record, 250_000n, server.ledger - 1);
+    const events = other.events.contractEventsXdr.flat().filter((event) => {
+      const [name] = event.body().v0().topics();
+      return name?.sym().toString() !== "upto_settled";
+    });
+    const settledFor = (facilitator: string, maxAmount: bigint) =>
+      contractEvent(
+        CONTRACT,
+        [
+          xdr.ScVal.scvSymbol("upto_settled"),
+          nativeToScVal(payer.publicKey(), { type: "address" }),
+          nativeToScVal(recipient.publicKey(), { type: "address" }),
+        ],
+        nativeToScVal(
+          { amount: 250_000n, facilitator, max_amount: maxAmount, token: TOKEN },
+          {
+            type: {
+              amount: ["symbol", "i128"],
+              facilitator: ["symbol", "address"],
+              max_amount: ["symbol", "i128"],
+              token: ["symbol", "address"],
+            },
+          },
+        ),
+      ).event();
+    server.transactions = [
+      {
+        ...other,
+        events: {
+          ...other.events,
+          contractEventsXdr: [
+            [
+              ...events,
+              settledFor(Keypair.random().publicKey(), CAP),
+              settledFor(authority.publicKey(), CAP + 1n),
+            ],
+          ],
+        },
+      },
+    ];
+    expect(await engine.reconcile()).toBe(0);
+    expect((await ledger.get(record.id))?.state).toBe("submitted");
   });
 });
 

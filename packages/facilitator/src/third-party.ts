@@ -7,9 +7,13 @@ import {
   xdr,
   type Transaction,
 } from "@stellar/stellar-sdk";
-import { getAddressCredentials } from "@x402/stellar";
 import { SETTLED_EVENT } from "@rail402.dev/upto";
-import { recordedUptoSettlement } from "@rail402.dev/stellar";
+import {
+  addressCredentialsOf,
+  authorizationEntriesIn,
+  consumedNonceIn,
+  recordedUptoSettlement,
+} from "@rail402.dev/stellar";
 import type { SettlementRecord } from "./ledger.ts";
 
 /**
@@ -25,12 +29,21 @@ import type { SettlementRecord } from "./ledger.ts";
  * 1. the payer's nonce entry exists, and the ledger that last modified it (the one that consumed the
  *    nonce) closed no earlier than Rail402 was asked to settle, so the authorization was not already
  *    spent before the request arrived;
- * 2. a successful transaction in that ledger carries an address-credential authorization entry for
- *    the payer with the same nonce and expiration ledger, and a root invocation byte-equal to the
- *    one the payer signed;
- * 3. that transaction emitted the matching `transfer` event from the asset contract (`exact`), or
- *    the settlement contract's `upto_settled` event for the payer, payTo and asset (`upto`).
- * Anything short of all three leaves the settlement failed, but only when the reads that fell short
+ * 2. a successful transaction in that ledger consumed that nonce: its metadata creates the nonce entry;
+ * 3. every authorization entry that transaction carries for the payer and nonce, of any address
+ *    credential kind, has the same expiration ledger and a root invocation byte-equal to the one the
+ *    payer signed. The host ignores entries nothing required, so an entry that is only listed proves
+ *    nothing: beside another entry with the same nonce, it cannot be told which one was used;
+ * 4. that transaction emitted the matching `transfer` event from the asset contract (`exact`), or
+ *    the settlement contract's `upto_settled` event for the signed terms (`upto`).
+ * One transaction can settle several payments, each with a nonce of its own that it consumed.
+ *
+ * The transaction that consumed the nonce can also prove that the payment never happened: when none of
+ * its entries for the nonce is the signed one, or every matching event in it belongs to another nonce
+ * of the payer that it consumed for the same terms, the payer spent the authorization on something else
+ * (`consumed_unpaid`), and no other transaction can use it any more.
+ *
+ * Anything short of proof leaves the settlement failed, but only when the reads that fell short
  * came from an RPC that had ingested the ledgers they speak for: an unconsumed nonce read below the
  * caller's `floor`, or a scan of the consuming ledger by an RPC that has not reached it, is
  * `rpc_behind` and proves nothing.
@@ -50,8 +63,12 @@ export interface SignedAuthorization {
   readonly to: string;
   /** The amount the recorded settlement moves. */
   readonly amount: bigint;
-  /** The `upto` settlement contract, for an `upto` authorization. */
-  readonly settlementContract?: string;
+  /** The settlement contract and the signed terms its event repeats, for an `upto` authorization. */
+  readonly upto?: {
+    readonly contract: string;
+    readonly facilitator: string;
+    readonly maxAmount: bigint;
+  };
 }
 
 export interface ThirdPartySettlement {
@@ -68,6 +85,10 @@ export type ThirdPartyMiss =
   | "consumed_before_request"
   | "ledger_not_retained"
   | "no_matching_transaction"
+  /** The transaction that consumed the nonce is known, and it did not make the payment. */
+  | "consumed_unpaid"
+  /** The transaction that consumed the nonce lists several entries with it: which one it used is unknown. */
+  | "consumed_ambiguously"
   /** A read that fell short came from an RPC behind the ledger it had to cover: nothing is proven. */
   | "rpc_behind";
 
@@ -100,7 +121,7 @@ export function signedAuthorizationOf(
   const upto = record.scheme === "upto" ? recordedUptoSettlement(record.envelopeXdr, passphrase) : undefined;
   if (record.scheme === "upto" && upto === undefined) return undefined;
   for (const entry of operation.auth ?? []) {
-    const credentials = getAddressCredentials(entry.credentials());
+    const credentials = addressCredentialsOf(entry);
     if (credentials === undefined) continue;
     if (Address.fromScAddress(credentials.address()).toString() !== payer) continue;
     if (credentials.nonce().toBigInt() !== nonce) continue;
@@ -119,7 +140,11 @@ export function signedAuthorizationOf(
         asset: upto.terms.token,
         to: upto.terms.recipient,
         amount: upto.amount,
-        settlementContract: upto.contract,
+        upto: {
+          contract: upto.contract,
+          facilitator: upto.terms.facilitator,
+          maxAmount: upto.terms.maxAmount,
+        },
       };
     }
     const [, to, amount] = call.args();
@@ -201,11 +226,19 @@ export async function findThirdPartySettlement(
         return { found: false, miss: "consumed_before_request" };
       }
       if (transaction.status !== rpc.Api.GetTransactionStatus.SUCCESS) continue;
-      if (!carriesAuthorization(transaction.envelopeXdr, signed)) continue;
-      const amount = settledAmount(transaction, signed);
-      if (amount !== undefined) {
-        return { found: true, settlement: { hash: transaction.txHash, ledger: transaction.ledger, amount } };
+      // Only one transaction can create the nonce entry: it decides, whatever it turns out to be.
+      if (!consumedNonceIn(transaction, signed.payer, signed.nonce)) continue;
+      const carried = carriedAuthorization(transaction.envelopeXdr, signed, signed.nonce);
+      if (carried === "other") return { found: false, miss: "consumed_unpaid" };
+      const amounts = settledAmounts(transaction, signed);
+      if (carried === "ambiguous" && amounts.length <= sameTermsConsumed(transaction, signed)) {
+        return { found: false, miss: "consumed_unpaid" };
       }
+      const [amount] = amounts;
+      if (carried === "ambiguous" || amount === undefined || amounts.some((other) => other !== amount)) {
+        return { found: false, miss: "consumed_ambiguously" };
+      }
+      return { found: true, settlement: { hash: transaction.txHash, ledger: transaction.ledger, amount } };
     }
     if (response.transactions.length < PAGE_LIMIT || response.cursor === "") break;
     cursor = response.cursor;
@@ -222,92 +255,106 @@ async function oldestLedger(server: rpc.Server): Promise<number> {
   return (await server.getHealth()).oldestLedger;
 }
 
-/** Whether an envelope (fee bump unwrapped) carries the payer's signed authorization entry verbatim. */
-function carriesAuthorization(envelope: xdr.TransactionEnvelope, signed: SignedAuthorization): boolean {
-  for (const operation of operationsOf(envelope)) {
-    const body = operation.body();
-    if (body.switch() !== xdr.OperationType.invokeHostFunction()) continue;
-    for (const entry of body.invokeHostFunctionOp().auth()) {
-      const credentials = getAddressCredentials(entry.credentials());
-      if (credentials === undefined) continue;
-      if (
-        Address.fromScAddress(credentials.address()).toString() === signed.payer &&
-        credentials.nonce().toBigInt() === signed.nonce &&
-        credentials.signatureExpirationLedger() === signed.signatureExpirationLedger &&
-        entry.rootInvocation().toXDR().equals(signed.rootInvocation)
-      ) {
-        return true;
-      }
-    }
+/**
+ * Which authorization the envelope (fee bump unwrapped) of a transaction that consumed one of the
+ * payer's nonces carries for it: only the signed one (`signed`), none that matches it (`other`), or both
+ * (`ambiguous`). For another nonce of the payer, `signed` means that it authorizes the same terms. Entries are compared whatever kind of address
+ * credentials they have: a V2 entry re-wrapped with delegated signers is still the payer's signature.
+ */
+function carriedAuthorization(
+  envelope: xdr.TransactionEnvelope,
+  signed: SignedAuthorization,
+  nonce: bigint,
+): "signed" | "other" | "ambiguous" {
+  let matching = 0;
+  let others = 0;
+  for (const entry of authorizationEntriesIn(envelope, signed.payer, nonce)) {
+    const sameInvocation = entry.rootInvocation().toXDR().equals(signed.rootInvocation);
+    const sameExpiration =
+      nonce !== signed.nonce ||
+      addressCredentialsOf(entry)?.signatureExpirationLedger() === signed.signatureExpirationLedger;
+    if (sameInvocation && sameExpiration) matching++;
+    else others++;
   }
-  return false;
-}
-
-function operationsOf(envelope: xdr.TransactionEnvelope): xdr.Operation[] {
-  switch (envelope.switch()) {
-    case xdr.EnvelopeType.envelopeTypeTx():
-      return envelope.v1().tx().operations();
-    case xdr.EnvelopeType.envelopeTypeTxFeeBump():
-      return envelope.feeBump().tx().innerTx().v1().tx().operations();
-    default:
-      return [];
-  }
+  if (matching === 0) return "other";
+  return others === 0 ? "signed" : "ambiguous";
 }
 
 /**
- * The amount the transaction settled for the payer's authorization: the `upto_settled` event's amount
- * for an `upto` authorization, the recorded amount when an `exact` transfer event matches it, else
- * `undefined`.
+ * How many other nonces of the payer the transaction certainly consumed for the same terms: each made a
+ * matching event of its own, which cannot stand for the signed authorization's payment too.
  */
-function settledAmount(
-  transaction: rpc.Api.TransactionInfo,
-  signed: SignedAuthorization,
-): bigint | undefined {
-  if (signed.settlementContract === undefined) {
-    return emitsTransfer(transaction, signed) ? signed.amount : undefined;
+function sameTermsConsumed(transaction: rpc.Api.TransactionInfo, signed: SignedAuthorization): number {
+  const nonces = new Set(
+    authorizationEntriesIn(transaction.envelopeXdr, signed.payer).map((entry) =>
+      addressCredentialsOf(entry)?.nonce().toBigInt(),
+    ),
+  );
+  let consumed = 0;
+  for (const nonce of nonces) {
+    if (nonce === undefined || nonce === signed.nonce) continue;
+    if (carriedAuthorization(transaction.envelopeXdr, signed, nonce) !== "signed") continue;
+    if (consumedNonceIn(transaction, signed.payer, nonce)) consumed++;
   }
+  return consumed;
+}
+
+/**
+ * The amounts the transaction settled under the payer's terms, one for each matching event: the
+ * `upto_settled` events of the signed settlement contract that repeat the signed terms, or the `exact`
+ * transfers of the signed amount.
+ */
+function settledAmounts(transaction: rpc.Api.TransactionInfo, signed: SignedAuthorization): bigint[] {
+  const amounts: bigint[] = [];
   for (const event of transaction.events.contractEventsXdr.flat()) {
     try {
-      const contractId = event.contractId();
-      if (contractId === null) continue;
-      const contract = Address.fromScAddress(xdr.ScAddress.scAddressTypeContract(contractId)).toString();
-      if (contract !== signed.settlementContract) continue;
-      const body = event.body().v0();
-      const [name, payer, recipient] = body.topics();
-      if (name?.switch() !== xdr.ScValType.scvSymbol() || name.sym().toString() !== SETTLED_EVENT) continue;
-      if (payer === undefined || recipient === undefined) continue;
-      if (String(scValToNative(payer)) !== signed.payer || String(scValToNative(recipient)) !== signed.to)
-        continue;
-      const data = scValToNative(body.data()) as { token?: unknown; amount?: unknown };
-      if (String(data.token) !== signed.asset || typeof data.amount !== "bigint") continue;
-      return data.amount;
+      const amount = signed.upto === undefined ? transferredBy(event, signed) : uptoSettledBy(event, signed);
+      if (amount !== undefined) amounts.push(amount);
     } catch {
       // An event that does not decode proves nothing.
     }
   }
-  return undefined;
+  return amounts;
 }
 
-/** Whether the transaction emitted `transfer(payer → to, amount)` from the signed asset contract. */
-function emitsTransfer(transaction: rpc.Api.TransactionInfo, signed: SignedAuthorization): boolean {
-  const events = transaction.events.contractEventsXdr.flat();
-  return events.some((event) => {
-    try {
-      const contractId = event.contractId();
-      if (contractId === null) return false;
-      const contract = Address.fromScAddress(xdr.ScAddress.scAddressTypeContract(contractId)).toString();
-      if (contract !== signed.asset) return false;
-      const body = event.body().v0();
-      const [name, from, to] = body.topics();
-      if (name?.switch() !== xdr.ScValType.scvSymbol() || name.sym().toString() !== "transfer") return false;
-      if (from === undefined || to === undefined) return false;
-      if (String(scValToNative(from)) !== signed.payer || String(scValToNative(to)) !== signed.to)
-        return false;
-      const data = scValToNative(body.data()) as bigint | { amount?: bigint };
-      const amount = typeof data === "bigint" ? data : data.amount;
-      return amount === signed.amount;
-    } catch {
-      return false;
-    }
-  });
+/** The amount of an `upto_settled` event for exactly the signed terms, otherwise undefined. */
+function uptoSettledBy(event: xdr.ContractEvent, signed: SignedAuthorization): bigint | undefined {
+  const { upto } = signed;
+  if (upto === undefined || contractOf(event) !== upto.contract) return undefined;
+  const body = event.body().v0();
+  const [name, payer, recipient] = body.topics();
+  if (name?.switch() !== xdr.ScValType.scvSymbol() || name.sym().toString() !== SETTLED_EVENT)
+    return undefined;
+  if (payer === undefined || recipient === undefined) return undefined;
+  if (String(scValToNative(payer)) !== signed.payer) return undefined;
+  if (String(scValToNative(recipient)) !== signed.to) return undefined;
+  const data = scValToNative(body.data()) as Record<string, unknown>;
+  const amount = data["amount"];
+  return String(data["token"]) === signed.asset &&
+    String(data["facilitator"]) === upto.facilitator &&
+    data["max_amount"] === upto.maxAmount &&
+    typeof amount === "bigint"
+    ? amount
+    : undefined;
+}
+
+/** The amount of a `transfer(payer → to, amount)` event of the signed asset and amount, otherwise undefined. */
+function transferredBy(event: xdr.ContractEvent, signed: SignedAuthorization): bigint | undefined {
+  if (contractOf(event) !== signed.asset) return undefined;
+  const body = event.body().v0();
+  const [name, from, to] = body.topics();
+  if (name?.switch() !== xdr.ScValType.scvSymbol() || name.sym().toString() !== "transfer") return undefined;
+  if (from === undefined || to === undefined) return undefined;
+  if (String(scValToNative(from)) !== signed.payer || String(scValToNative(to)) !== signed.to)
+    return undefined;
+  const data = scValToNative(body.data()) as bigint | { amount?: bigint };
+  const amount = typeof data === "bigint" ? data : data.amount;
+  return amount === signed.amount ? amount : undefined;
+}
+
+function contractOf(event: xdr.ContractEvent): string | undefined {
+  const contractId = event.contractId();
+  return contractId === null
+    ? undefined
+    : Address.fromScAddress(xdr.ScAddress.scAddressTypeContract(contractId)).toString();
 }

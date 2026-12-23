@@ -89,17 +89,32 @@ export function recordedUptoSettlement(
   };
 }
 
-/** The address of an entry with address credentials (legacy or V2), otherwise `undefined`. */
-export function credentialAddressOf(entry: xdr.SorobanAuthorizationEntry): string | undefined {
+/**
+ * The address, nonce, expiration and signature of an entry with address credentials of any kind:
+ * legacy, V2, or either signed by the address and wrapped with delegated signers. Anyone can add
+ * delegates to a V2 entry without touching the signature, and the network accepts it, so an entry read
+ * back from the chain can be the signed one in that form. Undefined for source-account credentials.
+ */
+export function addressCredentialsOf(
+  entry: xdr.SorobanAuthorizationEntry,
+): xdr.SorobanAddressCredentials | undefined {
   const credentials = entry.credentials();
   switch (credentials.switch()) {
     case xdr.SorobanCredentialsType.sorobanCredentialsAddress():
-      return Address.fromScAddress(credentials.address().address()).toString();
+      return credentials.address();
     case xdr.SorobanCredentialsType.sorobanCredentialsAddressV2():
-      return Address.fromScAddress(credentials.addressV2().address()).toString();
+      return credentials.addressV2();
+    case xdr.SorobanCredentialsType.sorobanCredentialsAddressWithDelegates():
+      return credentials.addressWithDelegates().addressCredentials();
     default:
       return undefined;
   }
+}
+
+/** The address of an entry with address credentials of any kind, otherwise `undefined`. */
+export function credentialAddressOf(entry: xdr.SorobanAuthorizationEntry): string | undefined {
+  const credentials = addressCredentialsOf(entry);
+  return credentials === undefined ? undefined : Address.fromScAddress(credentials.address()).toString();
 }
 
 export interface UptoClassification {

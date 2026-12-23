@@ -26,6 +26,7 @@ import {
   type NetworkPolicy,
   type UptoPolicy,
 } from "@rail402.dev/facilitator";
+import { addressCredentialsOf } from "@rail402.dev/stellar";
 import {
   encodeAuthorizationEntry,
   unsignedPayerEntry,
@@ -194,6 +195,67 @@ export function errorEvent(error: xdr.ScError, message = "error", contract?: str
       ),
     }),
   });
+}
+
+/**
+ * The metadata of a transaction that consumed these nonces: it creates the entry of each, as the host
+ * does. Without nonces, those of every address authorization `envelope` carries.
+ */
+export function consumingMeta(
+  envelope: xdr.TransactionEnvelope,
+  nonces?: readonly { readonly address: string; readonly nonce: bigint }[],
+): xdr.TransactionMeta {
+  const tx =
+    envelope.switch() === xdr.EnvelopeType.envelopeTypeTxFeeBump()
+      ? envelope.feeBump().tx().innerTx().v1().tx()
+      : envelope.v1().tx();
+  const carried = tx.operations().flatMap((operation) =>
+    operation
+      .body()
+      .invokeHostFunctionOp()
+      .auth()
+      .flatMap((entry) => {
+        const credentials = addressCredentialsOf(entry);
+        if (credentials === undefined) return [];
+        return [
+          {
+            address: Address.fromScAddress(credentials.address()).toString(),
+            nonce: credentials.nonce().toBigInt(),
+          },
+        ];
+      }),
+  );
+  const changes = (nonces ?? carried).map(({ address: owner, nonce }) =>
+    xdr.LedgerEntryChange.ledgerEntryCreated(
+      new xdr.LedgerEntry({
+        lastModifiedLedgerSeq: 1,
+        data: xdr.LedgerEntryData.contractData(
+          new xdr.ContractDataEntry({
+            ext: new xdr.ExtensionPoint(0),
+            contract: Address.fromString(owner).toScAddress(),
+            key: xdr.ScVal.scvLedgerKeyNonce(
+              new xdr.ScNonceKey({ nonce: xdr.Int64.fromString(nonce.toString()) }),
+            ),
+            durability: xdr.ContractDataDurability.temporary(),
+            val: xdr.ScVal.scvVoid(),
+          }),
+        ),
+        ext: new xdr.LedgerEntryExt(0),
+      }),
+    ),
+  );
+  return new xdr.TransactionMeta(
+    4,
+    new xdr.TransactionMetaV4({
+      ext: new xdr.ExtensionPoint(0),
+      txChangesBefore: [],
+      operations: [new xdr.OperationMetaV2({ ext: new xdr.ExtensionPoint(0), changes, events: [] })],
+      txChangesAfter: [],
+      sorobanMeta: null,
+      events: [],
+      diagnosticEvents: [],
+    }),
+  );
 }
 
 /** The events a correct settlement of `amount` by `from` simulates to (Stellar Asset Contract shape). */

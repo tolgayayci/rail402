@@ -1198,13 +1198,18 @@ export class SettlementEngine {
       if (status?.status === rpc.Api.GetTransactionStatus.FAILED) {
         const failed = await this.finishFailed(record, status, hash);
         if (failed.kind === "finished") return settled(failed.response);
+        // The failed transaction used its sequence number, so the channel is free whatever became of
+        // the payment.
+        if (!channelGivenBack) {
+          await this.giveBackChannel(record);
+          channelGivenBack = await this.gaveChannelBack(record);
+        }
         if (failed.kind === "unresolvable") return { ...pending(), unresolvable: true };
         // `wait`: the payer's authorization outlives the failure, and another transaction can still
-        // carry it until it expires; the failure gave the channel back. Otherwise whether another
-        // transaction settled the payment cannot be decided from these reads. Either way the next look
-        // reads the failure again and searches anew.
-        if (failed.kind === "wait") channelGivenBack ||= await this.gaveChannelBack(record);
-        else undecided = { reason: failed.kind };
+        // carry it until it expires. Otherwise whether another transaction settled the payment cannot
+        // be decided from these reads. Either way the next look reads the failure again and searches
+        // anew.
+        if (failed.kind !== "wait") undecided = { reason: failed.kind };
         if (Date.now() >= deadline) return pending(undecided);
         await sleep(this.timing.pollIntervalMs);
         continue;
@@ -1215,6 +1220,11 @@ export class SettlementEngine {
         // from now on. Whether it was included before is decided by proof only (see `landing`).
         const landing = await this.landing(record, status);
         if (landing.kind === "landed") return settled(landing.response);
+        if (landing.kind !== "absent" && !channelGivenBack) {
+          // Its bytes can never apply any more: only the payment's outcome waits, not the channel.
+          await this.giveBackChannel(record);
+          channelGivenBack = await this.gaveChannelBack(record);
+        }
         if (landing.kind === "unproven") return { ...pending(), unresolvable: true };
         if (landing.kind === "behind") undecided = { reason: "behind" };
         if (landing.kind === "absent") {
@@ -1268,9 +1278,9 @@ export class SettlementEngine {
           const landing = await this.landing(record, status);
           if (landing.kind === "landed") return settled(landing.response);
           if (landing.kind === "behind") undecided = { reason: "behind" };
-          // A wait may come from the inner transaction failing inside someone else's fee bump, which
-          // gave the channel back (see `finishFailed`): its bytes are then not sent again.
-          if (landing.kind === "wait") channelGivenBack ||= await this.gaveChannelBack(record);
+          // The inner transaction may have failed inside someone else's fee bump, which gave the channel
+          // back (see `landing`): its bytes are then not sent again.
+          if (landing.kind !== "absent") channelGivenBack ||= await this.gaveChannelBack(record);
           // An `upto` absence covers only the ledgers read so far, and the refusal only this fee bump:
           // the inner transaction a send may have exposed can still land in someone else's fee bump
           // while a later ledger can include it. Such a settlement waits until none can (as `exact`
@@ -1360,12 +1370,14 @@ export class SettlementEngine {
       return { kind: "behind" as const };
     };
     // An included failure is finished only on a search that decided (see `finishFailed`).
-    const failedLanding = (failed: FailedFinish) =>
-      failed.kind === "finished"
-        ? { kind: "landed" as const, response: failed.response }
-        : failed.kind === "behind" || failed.kind === "wait"
-          ? { kind: failed.kind }
-          : { kind: "unproven" as const };
+    const failedLanding = async (failed: FailedFinish) => {
+      if (failed.kind === "finished") return { kind: "landed" as const, response: failed.response };
+      // The inner transaction was included and failed, which used the channel's sequence number.
+      await this.giveBackChannel(record);
+      return failed.kind === "behind" || failed.kind === "wait"
+        ? { kind: failed.kind }
+        : { kind: "unproven" as const };
+    };
     // Whether every RPC that answered NOT_FOUND retains the ledgers the settlement could be in.
     let retained = historyCovers(record, status.oldestLedgerCloseTime);
     const inner = record.innerTransactionHash;
@@ -1425,6 +1437,9 @@ export class SettlementEngine {
         const elsewhere = await this.finishSettledElsewhere(record, { sponsorPaid: false, floor: readAt });
         if (elsewhere.kind === "finished") return { kind: "landed", response: elsewhere.response };
         if (elsewhere.kind === "behind") return { kind: "behind" };
+        // The transaction that consumed the nonce is known and did not make this payment: nothing can
+        // carry the authorization any more, Rail402's own transaction included.
+        if (elsewhere.kind === "none" && elsewhere.miss === "consumed_unpaid") return { kind: "absent" };
         if (elsewhere.kind === "none") {
           this.log.warn(
             { settlement: record.id, transaction: record.transactionHash },
@@ -1492,7 +1507,19 @@ export class SettlementEngine {
         floor: status.ledger,
       });
       if (elsewhere.kind !== "none") return elsewhere;
-      if (cause.code === codes.nonceUsed && elsewhere.miss === "nonce_not_consumed") {
+      if (elsewhere.miss === "consumed_ambiguously") {
+        this.log.warn(
+          { settlement: record.id, transaction: hash, failedIn: status.ledger },
+          "the transaction that consumed the payer's nonce lists several authorizations with it, so whether it made this payment cannot be told",
+        );
+        return { kind: "unresolvable" };
+      }
+      // Read at a ledger up to the expiration, an unused nonce was never consumed: whatever error the
+      // diagnostics name, the authorization lives, and the failure is treated like any other.
+      const unusedAt = elsewhere.miss === "nonce_not_consumed" ? elsewhere.nonceReadLedger : undefined;
+      const neverConsumed = expiration !== undefined && unusedAt !== undefined && unusedAt <= expiration;
+      if (neverConsumed && othersCanCarry(record)) return { kind: "wait" };
+      if (cause.code === codes.nonceUsed && elsewhere.miss === "nonce_not_consumed" && !neverConsumed) {
         this.log.warn(
           { settlement: record.id, transaction: hash, failedIn: status.ledger },
           "the settlement failed on its used nonce, but the nonce reads unused: its entry lapsed, and the transaction that consumed it cannot be searched from the RPC",
@@ -1501,10 +1528,7 @@ export class SettlementEngine {
       }
       if (authorizationLives && elsewhere.miss === "nonce_not_consumed") {
         const readAt = elsewhere.nonceReadLedger;
-        if (expiration !== undefined && (readAt === undefined || readAt <= expiration)) {
-          await this.giveBackChannel(record);
-          return { kind: "wait" };
-        }
+        if (expiration !== undefined && readAt === undefined) return { kind: "wait" };
       }
     }
     const response = await this.complete(

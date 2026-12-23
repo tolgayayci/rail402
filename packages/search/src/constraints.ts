@@ -355,8 +355,9 @@ export function parseQuery(query: string, symbols: ReadonlySet<string>): ParsedQ
   return {
     text: text
       .replace(/\s+/g, " ")
-      .replace(/(?:\s*,\s*)+$/u, "")
-      .replace(/^(?:\s*,\s*)+/u, "")
+      // One character class, not a repeated group: a run of commas must not make the match backtrack.
+      .replace(/^[\s,]+/u, "")
+      .replace(/(?<![\s,])[\s,]+$/u, "")
       .replace(/\s+,/g, ",")
       .trim(),
     filter,

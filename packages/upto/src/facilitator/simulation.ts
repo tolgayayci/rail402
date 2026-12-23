@@ -39,6 +39,8 @@ export function hostErrors(events: readonly xdr.DiagnosticEvent[]): HostError[] 
   for (const diagnostic of events) {
     try {
       const event = diagnostic.event();
+      // A contract can publish an event shaped like a host error; only the host emits diagnostic events.
+      if (event.type() !== xdr.ContractEventType.diagnostic()) continue;
       const body = event.body().v0();
       const [topic, errorTopic] = body.topics();
       if (topic?.switch() !== xdr.ScValType.scvSymbol() || topic.sym().toString() !== "error") continue;
@@ -81,6 +83,8 @@ export function hostErrors(events: readonly xdr.DiagnosticEvent[]): HostError[] 
 export function hostErrorsFromMessage(message: string): HostError[] {
   const logged: HostError[] = [];
   for (const line of message.split("\n")) {
+    // A contract's own event can carry the same topics; only the host's diagnostics count.
+    if (/\[(?:Failed )?Contract Event\b/.test(line)) continue;
     const topic = /topics:\[error, Error\((\w+), #?(\w+)\)\]/.exec(line);
     if (topic === null) continue;
     const [, type = "", code = ""] = topic;
@@ -128,6 +132,20 @@ function accountAuthenticationFailed(errors: readonly HostError[]): boolean {
 }
 
 /**
+ * Whether a host error says that an address had already used its authorization's nonce. The host names
+ * the address in the error; one that names another (a delegated signer's, say) is not about this one.
+ *
+ * @param error - The host error
+ * @param address - The address asked about
+ * @returns Whether the error is about that address's nonce
+ */
+function usedNonceOf(error: HostError, address: string): boolean {
+  if (error.type !== "Auth" || error.code !== "ExistingValue") return false;
+  const named = error.args.find((arg) => typeof arg === "string");
+  return named === undefined || named === address;
+}
+
+/**
  * Maps the host errors of a failed settlement simulation to a stable code, attributing contract
  * errors by the contract that raised them: the settlement contract and a Stellar Asset Contract
  * share error numbers.
@@ -144,7 +162,7 @@ export function classifySimulationFailure(
 ): UptoRejection {
   const payerIsContract = parties.payer.startsWith("C");
 
-  if (errors.some((e) => e.type === "Auth" && e.code === "ExistingValue")) {
+  if (errors.some((e) => usedNonceOf(e, parties.payer))) {
     return reject("invalid_upto_stellar_payload_nonce_already_used");
   }
 
