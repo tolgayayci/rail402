@@ -179,14 +179,19 @@ describe.skipIf(!available)("exact settlement on a live network", () => {
     expect(amountOf(event?.body().v0().data())).toBe(amount);
   });
 
-  it("answers a repeated settle with the original result and moves funds once", async () => {
+  it("refuses a repeated settle with the original transaction and moves funds once", async () => {
     const [payer] = (await net.holders(usdc, 1, "100")) as [Keypair];
     const { payload, requirements } = await pay(payer, 1_000_000n);
 
     const first = await facilitator.core.settle(payload, requirements);
     const { extensionResponses, ...again } = await facilitator.core.settle(payload, requirements);
     expect(first.success).toBe(true);
-    expect(again).toEqual(first);
+    expect(again).toMatchObject({
+      success: false,
+      errorReason: "duplicate_settlement",
+      transaction: first.transaction,
+      payer: payer.publicKey(),
+    });
     expect(extensionResponses).toEqual({ rail402: { settlement: { repeat: true, settledBy: "rail402" } } });
     expect(await net.tokenBalance(usdc.sac, payer.publicKey())).toBe(1_000_000_000n - 1_000_000n);
   });
@@ -223,7 +228,7 @@ describe.skipIf(!available)("exact settlement on a live network", () => {
     }
   });
 
-  it("settles concurrent duplicates exactly once, all callers getting the same result", async () => {
+  it("settles concurrent duplicates exactly once, one caller getting the success", async () => {
     const [payer] = (await net.holders(usdc, 1, "100")) as [Keypair];
     const { payload, requirements } = await pay(payer, 2_000_000n);
 
@@ -231,7 +236,8 @@ describe.skipIf(!available)("exact settlement on a live network", () => {
       Array.from({ length: 5 }, () => facilitator.core.settle(payload, requirements)),
     );
     const hashes = new Set(results.map((result) => result.transaction));
-    expect(results.every((result) => result.success)).toBe(true);
+    expect(results.filter((result) => result.success)).toHaveLength(1);
+    expect(results.filter((result) => result.errorReason === "duplicate_settlement")).toHaveLength(4);
     expect(hashes.size).toBe(1);
     expect(await net.tokenBalance(usdc.sac, payer.publicKey())).toBe(1_000_000_000n - 2_000_000n);
   });

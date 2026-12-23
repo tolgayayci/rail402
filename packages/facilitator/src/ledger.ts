@@ -218,6 +218,17 @@ export interface SettlementLedger {
    * settlement keeps its channel until it finishes.
    */
   releaseChannel?(id: string): Promise<boolean>;
+  /**
+   * Records that the request that started the settlement was answered `settlement_pending`: its success
+   * was returned to nobody yet, and one later request may receive it (`takeOwedSuccess`).
+   */
+  oweSuccess?(id: string): Promise<void>;
+  /**
+   * Takes the success of a `succeeded` settlement that `oweSuccess` left open, in one atomic step across
+   * replicas: true for one caller, false for every other and for a settlement that owes none. Optional,
+   * like `oweSuccess`: without them every repeat of a settled payment is refused, also after a pending answer.
+   */
+  takeOwedSuccess?(id: string): Promise<boolean>;
   /** Drops a claim that never produced an envelope, so the same payment can be retried. */
   abandon(id: string, owner: string): Promise<void>;
   get(id: string): Promise<SettlementRecord | undefined>;

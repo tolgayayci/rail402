@@ -229,12 +229,16 @@ judging it are separate options:
 
 ## Serve each payment once
 
-An idempotent facilitator answers a repeated `/settle` of the same signed payment with the original success,
-and stock middleware would then serve the resource again. That happens in both payment flows. With
+Rail402 returns a payment's success once: any other `/settle` of the same signed payment is refused with
+`duplicate_settlement`, so stock middleware serves it once. Other idempotent facilitators may answer every
+repeat with the original success, and stock middleware would then serve the resource again. That can happen in
+both payment flows. With
 `paymentFlow: "upfront"`, every copy of a payment goes straight to `/settle`. With the default `authorization`
 flow, verification refuses a copy sent after the payment settled, because its nonce is used, but copies sent at
-the same time all pass `/verify` before the first one settles. Whichever flow your routes and tools use, wrap
-the facilitator client the resource servers are built on:
+the same time all pass `/verify` before the first one settles. `withSettleDedupe` refuses the copies whatever
+the facilitator answers. With Rail402 it also serves a buyer whose payment settled while the answer to `/settle`
+was lost, which stock middleware refuses. Whichever flow your routes and tools use, wrap the facilitator client
+the resource servers are built on:
 
 ```ts
 import { withSettleDedupe } from "@rail402.dev/sdk/seller";
@@ -250,9 +254,9 @@ Each `/settle` the wrapper sends carries a new random attempt id (`extensions.ra
 Rail402 records the id of the request that holds the settlement's claim and echoes it in every repeat's
 marker, as the settlement stands when the repeat is answered: the request that started the settlement, or,
 when that request's claim went stale (its process died) and another request took it over and settled, the
-request that settled. The marker is set aside for one case only: a marked success that echoes one of the
-wrapper's own attempts which may have settled the payment without a success served for it. That success is
-served once.
+request that settled. The marker is set aside for one case only: a marked answer (a success, or the
+`duplicate_settlement` refusal that stands for one) that echoes one of the wrapper's own attempts which may
+have settled the payment without a success served for it. That payment is served once.
 
 - An attempt may have started a settlement without a success when the facilitator answered
   `settlement_pending` (the stock resource server settles it again at once), or when `/settle` brought no
@@ -260,13 +264,14 @@ served once.
   timeout, a reset connection, an empty 502 from a proxy while the facilitator restarts, an HTML block or
   rate-limit page from a CDN or firewall, a reply that is not x402 JSON. A refusal in the facilitator's own
   x402 body, a rate limit included, is an answer: nothing settled in that call.
-- A marked success that echoes another id is a payment someone else settled: another seller or replica that
+- A marked answer that echoes another id is a payment someone else settled: another seller or replica that
   accepts the same payment, an earlier run of this process, or a request that took over this wrapper's stale
   claim, also while one of this wrapper's requests was waiting on it. It is refused, whatever the timing, and
   so is a second success for an attempt already served.
 - A marker without an id, from a facilitator that does not record it, is never set aside: such a seller
   refuses a buyer whose answer was lost or pending, as before. The recovery needs a Rail402 service that
-  records and echoes the attempt id, so upgrade the service with or before the SDK.
+  records and echoes the attempt id, and an SDK that reads the `duplicate_settlement` refusal: an earlier SDK
+  serves each payment once too, but refuses a buyer whose answer was lost.
 
 The recovery helps `upfront` routes: with the default `authorization` flow `/verify` refuses a payment that is
 being settled or was, so a buyer's second send never reaches settlement.
@@ -282,5 +287,35 @@ shared `memory`, such as a `SettlementMemory` backed by a table with a unique ke
 
 The demo seller (`apps/demo-seller`) wraps its client this way: every route and tool, exact and upto, settles
 through one wrapper, so they share one memory.
+
+### Do the work of each payment once
+
+`withSettleDedupe` acts when the payment settles. In the default `authorization` flow the handler has already
+run by then, so five copies of one payment sent together are served once but run the handler five times. When
+a call costs you something, such as model tokens, add `withPaymentLock` to the resource server:
+
+```ts
+import { withPaymentLock, withSettleDedupe } from "@rail402.dev/sdk/seller";
+
+const facilitator = withSettleDedupe(new HTTPFacilitatorClient({ url: "{{facilitatorUrl}}" }));
+const resourceServer = withPaymentLock(
+  new x402ResourceServer(facilitator).register(NETWORK, new ExactStellarScheme()),
+);
+```
+
+The first copy that passes `/verify` takes the lock on the payment, identified by its payer and authorization
+nonce. The other copies are refused with 402 (`seller_payment_in_progress`) before the handler. It works for
+`exact` and `upto`, on HTTP routes and MCP tools.
+
+- The lock is freed when the handler fails (an exception or a status of 400 or more) or the settlement fails,
+  so the buyer can send the same payment again. Otherwise it expires one minute after the payment's
+  `maxTimeoutSeconds`.
+- Only a verified payment takes the lock, so a forged copy cannot keep the buyer out.
+- The locks live in the process. Several replicas, or resource servers that accept the same payment, need one
+  shared `locks`: a `PaymentLocks` backed by a database or Redis. When it cannot be reached, requests are
+  refused.
+- A buyer can still spend the balance elsewhere while the handler runs, so one unpaid run per payment remains
+  possible in this flow. Keep the cap of a single `upto` call low, or use `paymentFlow: "upfront"` for a fixed
+  price, which settles before the handler and needs no lock.
 
 Every seller helper code is listed in the [error-code reference](/reference/error-codes#seller-helpers).

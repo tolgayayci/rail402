@@ -216,7 +216,11 @@ export class UptoStellarScheme implements SchemeNetworkClient {
     if (facilitator === this.signer.address || payTo === this.signer.address) {
       throw new Error("the payer cannot be the settlement authority or the recipient");
     }
-    const spendCap = parseAtomicAmount(context?.maxAmountPerPayment);
+    const limit = context?.maxAmountPerPayment;
+    const spendCap = parseAtomicAmount(limit);
+    if (limit !== undefined && spendCap === undefined) {
+      throw new Error(`invalid maxAmountPerPayment ${limit}: expected an integer string`);
+    }
     if (spendCap !== undefined && cap > spendCap) {
       throw new Error(`the cap ${cap} exceeds the spend limit ${spendCap}`);
     }

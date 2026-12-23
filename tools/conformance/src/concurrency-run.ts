@@ -5,7 +5,8 @@
  * on chain and from the replicas' own `/metrics`.
  *
  * A batch passes when every payment settled once, in its own transaction, moving the amount from its
- * payer to `payTo`; each duplicate got the original's response and moved nothing; every payer was
+ * payer to `payTo`; of a payment sent twice, one request got the success and the other was refused with
+ * `duplicate_settlement`, naming the same transaction, and moved nothing; every payer was
  * debited exactly once; and the replicas counted no sequence conflict (txBadSeq). Across the run, no two
  * transactions share a (channel, sequence) pair. Used by `concurrency.ts` (public testnet) and by the
  * integration test against the local network.
@@ -143,21 +144,25 @@ export async function runConcurrency(options: ConcurrencyOptions): Promise<Concu
       const maxChannelsInUse = await peak.stop();
       const after = await Promise.all(facilitators.map(scrape));
 
-      // Every payment settled; each duplicate answered the original's body, one of the two a repeat.
+      // Every payment settled. Of a payment sent twice, either request may have started the settlement:
+      // it gets the success, and the other is refused as its repeat, naming the same transaction.
       const originals = answers.slice(0, size);
+      for (let index = 0; index < duplicates; index++) {
+        const sent = answers[index] as SettleAnswer;
+        const copy = answers[size + index] as SettleAnswer;
+        const [settled, refused] = sent.repeat ? [copy, sent] : [sent, copy];
+        if (
+          !refused.repeat ||
+          refused.body["errorReason"] !== "duplicate_settlement" ||
+          refused.body.transaction !== settled.body.transaction
+        ) {
+          problems.push(`duplicate ${String(index)} was not refused: ${JSON.stringify(refused.body)}`);
+        }
+        originals[index] = settled;
+      }
       for (const [index, answer] of originals.entries()) {
         if (answer.status !== 200 || answer.body.success !== true) {
           problems.push(`payment ${String(index)} did not settle: ${JSON.stringify(answer.body)}`);
-        }
-      }
-      for (let index = 0; index < duplicates; index++) {
-        const original = answers[index] as SettleAnswer;
-        const duplicate = answers[size + index] as SettleAnswer;
-        if (JSON.stringify(duplicate.body) !== JSON.stringify(original.body)) {
-          problems.push(`duplicate ${String(index)} answered a different body`);
-        }
-        if (Number(original.repeat) + Number(duplicate.repeat) !== 1) {
-          problems.push(`duplicate ${String(index)}: expected exactly one of the pair marked as a repeat`);
         }
       }
       const hashes = new Set(originals.map((answer) => answer.body.transaction ?? ""));

@@ -98,7 +98,8 @@ describe.skipIf(!available)("upto settlement through the Rail402 service", () =>
           post(service.url, "/settle", payload, withAmount(requirements(), 7_000n)),
         ),
       );
-      expect(results.every((result) => result.body["success"] === true)).toBe(true);
+      expect(results.filter((result) => result.body["success"] === true)).toHaveLength(1);
+      expect(results.filter((result) => codeOf(result) === "duplicate_settlement")).toHaveLength(19);
       expect(new Set(results.map((result) => result.body["transaction"])).size).toBe(1);
       expect(broadcastSince(sent)).toBe(1);
       expect(await net.tokenBalance(usdc.sac, keys.publicKey())).toBe(10_000_000n - 7_000n);

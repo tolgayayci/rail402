@@ -10,7 +10,8 @@
  * holds the submission or its answer and records every envelope sent. After the restart the new
  * process must finish the settlement from its durable record alone: K0 and K1 end `succeeded` with the
  * original transaction and no other envelope ever sent; K3 ends `expired` with nothing broadcast after
- * the crash and nothing moved. A repeat of the payment answers the recorded outcome. Used by
+ * the crash and nothing moved. A repeat of a payment that settled is refused, naming its transaction; one
+ * that expired answers the recorded outcome. Used by
  * `fault-recovery.ts` (public testnet) and by the integration test against the local network.
  */
 import { randomBytes } from "node:crypto";
@@ -291,7 +292,11 @@ async function runCase(entry: FaultCase, context: CaseContext): Promise<void> {
     if (after.payer !== before.payer - amount || after.payTo !== before.payTo + amount) {
       throw new Error("the payer was not debited exactly once");
     }
-    if (repeat.body["success"] !== true || repeat.body["transaction"] !== hash || !repeat.repeat) {
+    if (
+      repeat.body["errorReason"] !== "duplicate_settlement" ||
+      repeat.body["transaction"] !== hash ||
+      !repeat.repeat
+    ) {
       throw new Error(`the repeat answered ${JSON.stringify(repeat.body)}`);
     }
   } else {

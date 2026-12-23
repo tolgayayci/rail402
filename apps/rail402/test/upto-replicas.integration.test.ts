@@ -144,7 +144,8 @@ describe.skipIf(!available)("two upto replicas on one Postgres", () => {
         post((index % 2 === 0 ? a() : b()).url, "/settle", payload, withAmount(requirements(), 7_000n)),
       ),
     );
-    expect(results.every((result) => result.body["success"] === true)).toBe(true);
+    expect(results.filter((result) => result.body["success"] === true)).toHaveLength(1);
+    expect(results.filter((result) => codeOf(result) === "duplicate_settlement")).toHaveLength(REQUESTS - 1);
     const hashes = new Set(results.map((result) => result.body["transaction"]));
     expect(hashes.size).toBe(1);
     expect(new Set(proxy.sent.slice(sent)).size).toBe(1);

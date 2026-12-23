@@ -6,7 +6,7 @@
  * two mixed in every batch, all on one facilitator and one channel pool.
  *
  * Invariants: every payment settles once, in its own transaction, from a distinct (channel, sequence)
- * pair; the duplicates receive the original's response and move nothing; no submission meets a
+ * pair; of a payment sent twice, one request gets the success and the other is refused and moves nothing; no submission meets a
  * sequence conflict (`txBadSeq`, `TRY_AGAIN_LATER`); every channel is released after each batch.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -47,12 +47,6 @@ const SIZE = 20;
 const DUPLICATES = 2;
 const AMOUNT = 3_000_000n;
 const START = 100_000_000n; // net.holders(…, "10") in base units
-
-/** The response body without its server-internal extension responses (the repeat marker). */
-function bodyOf(response: SettleResponse): SettleResponse {
-  const { extensionResponses: _internal, ...body } = response;
-  return body;
-}
 
 type Mix = "exact" | "upto" | "mixed";
 
@@ -151,18 +145,23 @@ describe.skipIf(!available)("concurrent settlements on a live network", () => {
         const results = await Promise.all(
           requests.map(({ payload, requirements }) => facilitator.core.settle(payload, requirements)),
         );
+        // Of a payment sent twice, either request may settle it: that one gets the success, and the other
+        // is refused as its repeat, naming the same transaction.
         const originals = results.slice(0, SIZE);
+        for (let index = 0; index < DUPLICATES; index++) {
+          const pair = [results[index], results[SIZE + index]] as [SettleResponse, SettleResponse];
+          const marked = pair.filter((result) => result.extensionResponses !== undefined);
+          expect(marked).toHaveLength(1);
+          const settledOne = pair.find((result) => result.extensionResponses === undefined) as SettleResponse;
+          expect(marked[0]).toMatchObject({
+            success: false,
+            errorReason: "duplicate_settlement",
+            transaction: settledOne.transaction,
+          });
+          originals[index] = settledOne;
+        }
         const failures = originals.filter((result) => !result.success);
         expect(failures, JSON.stringify(failures)).toEqual([]);
-
-        // A duplicate and its original answer the same body; exactly one of the two is marked a repeat.
-        for (let index = 0; index < DUPLICATES; index++) {
-          const first = results[index] as SettleResponse;
-          const second = results[SIZE + index] as SettleResponse;
-          expect(bodyOf(second)).toEqual(bodyOf(first));
-          const marked = [first, second].filter((result) => result.extensionResponses !== undefined);
-          expect(marked).toHaveLength(1);
-        }
 
         // One transaction per payment, each from its own (channel, sequence), moving the amount once.
         const settled = await Promise.all(

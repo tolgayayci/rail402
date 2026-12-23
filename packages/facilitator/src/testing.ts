@@ -125,6 +125,29 @@ export function settlementLedgerSuite(name: string, create: () => Promise<Ledger
       expect(await ledger.releaseChannel(claimed.id)).toBe(false);
     });
 
+    it("gives an owed success to one request, only once the settlement succeeded", async () => {
+      const { ledger } = await create();
+      if (ledger.oweSuccess === undefined || ledger.takeOwedSuccess === undefined) return;
+      const take = ledger.takeOwedSuccess.bind(ledger);
+      const settled = async (owed: boolean) => {
+        const { record } = await ledger.claim(freshKey(), request("payload"), "o", 60_000);
+        await ledger.recordEnvelope(record.id, "o", envelope(++sequence));
+        if (owed) await ledger.oweSuccess?.(record.id);
+        // Nothing to receive while the outcome is open.
+        expect(await take(record.id)).toBe(false);
+        await ledger.finish(record.id, "succeeded", {
+          success: true,
+          transaction: "a".repeat(64),
+          network: "stellar:testnet",
+        });
+        return record.id;
+      };
+      const owed = await settled(true);
+      const taken = await Promise.all(Array.from({ length: 5 }, () => take(owed)));
+      expect(taken.filter(Boolean)).toHaveLength(1);
+      expect(await take(await settled(false))).toBe(false);
+    });
+
     it("reserves a claim's fee until its envelope replaces the reservation", async () => {
       const { ledger } = await create();
       const network = `test:reserve-${String(++sequence)}`;

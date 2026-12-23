@@ -95,9 +95,11 @@ and the limits that protect the sponsor.
 
 Each settlement is keyed by the payer's authorization (network, payer, nonce).
 
-- A repeated `/settle` for the same payment returns the recorded result, and funds move once. The
-  ledger is consulted first, so this holds even after the authorization expired or while the sponsor
-  guard refuses new settlements. The repeat is marked for the seller in `EXTENSION-RESPONSES`
+- A payment's success is returned once, and funds move once. A repeated `/settle` for a settled payment is
+  refused with `duplicate_settlement` and the transaction's hash, so a seller on stock middleware serves one
+  response per payment, also when copies arrive at the same moment. When the first request was answered
+  `settlement_pending`, one later request receives the success. The ledger is consulted first, so this holds
+  even after the authorization expired or while the sponsor guard refuses new settlements. The repeat is marked for the seller in `EXTENSION-RESPONSES`
   (`rail402.settlement`: `repeat`, `settledBy`, and `attempt`, the attempt id the request holding the
   settlement's claim when the repeat is answered carried in `extensions.rail402.settlement.attempt`: the one
   that started it, or the one that took its stale claim over. A seller can tell its own attempt's settlement

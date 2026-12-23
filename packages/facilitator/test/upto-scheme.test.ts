@@ -254,7 +254,13 @@ describe("the upto scheme in Rail402", () => {
     const first = await scheme.settle(payload, settleRequirements(250_000n));
 
     const repeat = await scheme.settle(payload, settleRequirements(250_000n));
-    expect(withoutMarker(repeat)).toEqual(first);
+    expect(withoutMarker(repeat)).toMatchObject({
+      success: false,
+      errorReason: "duplicate_settlement",
+      transaction: first.transaction,
+      amount: "250000",
+      payer: payer.publicKey(),
+    });
     expect(repeatOf(repeat)).toEqual({ repeat: true, settledBy: "rail402" });
 
     const other = await scheme.settle(payload, settleRequirements(300_000n));
@@ -320,7 +326,12 @@ describe("the upto scheme in Rail402", () => {
     expect(record?.envelopeXdr).toBeUndefined();
 
     const repeat = await scheme.settle(payload, settleRequirements(0n));
-    expect(withoutMarker(repeat)).toEqual(result);
+    expect(withoutMarker(repeat)).toMatchObject({
+      success: false,
+      errorReason: "duplicate_settlement",
+      transaction: "",
+      amount: "0",
+    });
     expect(repeatOf(repeat)?.repeat).toBe(true);
     expect(await scheme.settle(payload, settleRequirements(1n))).toMatchObject({
       errorReason: "settle_upto_stellar_idempotency_conflict",

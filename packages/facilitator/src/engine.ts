@@ -724,7 +724,9 @@ export class SettlementEngine {
       // It may have given its channel back meanwhile: then its bytes are not sent again.
       current = (await this.options.ledger.get(record.id).catch(() => undefined)) ?? current;
     }
-    return this.confirm(current, (recordedAt ?? Date.now()) + this.timing.confirmTimeoutMs);
+    const answer = await this.confirm(current, (recordedAt ?? Date.now()) + this.timing.confirmTimeoutMs);
+    if (answer.errorReason === "settlement_pending") await this.oweSuccess(current);
+    return answer;
   }
 
   /**
@@ -1946,14 +1948,46 @@ export class SettlementEngine {
   }
 
   /**
-   * Answers a repeat from the existing settlement, waiting for it if it is still in flight. The marker
+   * Leaves the settlement's success open for one later request, as this one is answered pending. When
+   * that cannot be recorded, a later request is refused with the transaction hash, never served twice.
+   */
+  private async oweSuccess(record: SettlementRecord): Promise<void> {
+    try {
+      await this.options.ledger.oweSuccess?.(record.id);
+    } catch (error) {
+      this.log.warn(
+        { err: error, settlement: record.id },
+        "could not leave a pending settlement's success open",
+      );
+    }
+  }
+
+  /**
+   * Answers a repeat from the existing settlement, waiting for it if it is still in flight. A success is
+   * returned once per payment: only a repeat of a request that was answered `settlement_pending` may
+   * still receive it, and any other is refused with `duplicate_settlement`, which names the transaction.
+   * Otherwise a resource server would serve every copy of one payment. The attempt id a request carries
+   * changes nothing here: the buyer writes the payment's extensions, so it proves nothing. The marker
    * echoes the attempt id of the record as it was answered from: a claim taken over during the wait
    * belongs to the request that took it over, never to the one that gave it up.
    */
   private async answerExisting(record: SettlementRecord, scheme: string): Promise<SettleResponse> {
     this.observer.repeat(this.options.network, scheme);
     const { response, settledBy, attempt } = await this.awaitExisting(record, scheme);
-    return markRepeat(response, settledBy, attempt);
+    const answer =
+      !response.success || (await this.options.ledger.takeOwedSuccess?.(record.id)) === true
+        ? response
+        : this.failed(scheme, {
+            code: "duplicate_settlement",
+            reason:
+              response.transaction === ""
+                ? undefined
+                : `This payment was already settled in transaction ${response.transaction} and its success was already returned; it pays for one response only.`,
+            payer: record.key.payer,
+            transaction: response.transaction,
+            amount: response.amount ?? uptoAmountOf(record),
+          });
+    return markRepeat(answer, settledBy, attempt);
   }
 
   private async awaitExisting(

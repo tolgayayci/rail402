@@ -194,7 +194,7 @@ function compileParam(value: unknown, path: string, depth: number): CompiledPara
         type: "string",
         ...(minLength === undefined ? {} : { minLength }),
         ...(maxLength === undefined ? {} : { maxLength }),
-        ...(pattern === undefined ? {} : { pattern }),
+        ...(pattern === undefined ? {} : { pattern: wholeValue(pattern) }),
         ...(format === undefined ? {} : { format }),
         description,
       };
@@ -324,12 +324,18 @@ function bound(value: unknown, path: string, name: string, integer: boolean): vo
   }
 }
 
+/** The pattern anchored to the whole value, for the validator and the published schema alike. */
+function wholeValue(pattern: string): string {
+  return `^(?:${pattern})$`;
+}
+
 function compilePattern(pattern: unknown, path: string): RegExp {
   if (typeof pattern !== "string" || pattern === "" || pattern.length > MAX_PATTERN_LENGTH) {
     throw invalid(path, `pattern must be 1-${String(MAX_PATTERN_LENGTH)} characters`);
   }
   try {
-    return new RegExp(pattern, "u");
+    new RegExp(pattern, "u");
+    return new RegExp(wholeValue(pattern), "u");
   } catch {
     throw invalid(path, "pattern is not a valid regular expression");
   }

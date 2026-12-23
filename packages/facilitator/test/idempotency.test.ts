@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { Keypair, Networks, rpc } from "@stellar/stellar-sdk";
-import type { PaymentPayload, PaymentRequirements } from "@x402/core/types";
+import type { PaymentPayload, PaymentRequirements, SettleResponse } from "@x402/core/types";
 import {
   MemoryChannelPool,
   MemorySettlementLedger,
@@ -13,6 +13,7 @@ import {
   requestHash,
   sameRequest,
   settleAttemptOf,
+  settleFailed,
   settleSucceeded,
   silentLogger,
   type NetworkPolicy,
@@ -117,6 +118,19 @@ async function recorded(
   if (options.finish !== false) await ledger.finish(record.id, "succeeded", response);
   return { key, fingerprint, hash, response, id: record.id };
 }
+
+/** What a repeat of a payment whose success was already returned is answered. */
+const duplicateOf = (response: SettleResponse) =>
+  markRepeat(
+    settleFailed({
+      code: "duplicate_settlement",
+      reason: `This payment was already settled in transaction ${response.transaction} and its success was already returned; it pays for one response only.`,
+      network: NETWORK,
+      payer: response.payer,
+      transaction: response.transaction,
+    }),
+    "rail402",
+  );
 
 describe("request fingerprints", () => {
   it("serialise objects canonically, whatever the key order", () => {
@@ -242,12 +256,12 @@ describe("settlement lookup", () => {
     expect(await engine.answerRepeat("exact", key, fingerprint)).toBeUndefined();
   });
 
-  it("answers the same request from the record, marked as a repeat", async () => {
+  it("refuses the same request once its success was returned, marked as a repeat", async () => {
     const { engine, ledger, channel, events } = engineWith();
     const { key, fingerprint, response } = await recorded(ledger, channel);
     expect(await engine.lookup(key, fingerprint)).toMatchObject({ kind: "existing" });
     const answer = await engine.answerRepeat("exact", key, fingerprint);
-    expect(answer).toEqual(markRepeat(response, "rail402"));
+    expect(answer).toEqual(duplicateOf(response));
     expect(events).toContainEqual(["repeat", NETWORK, "exact"]);
   });
 
@@ -283,24 +297,51 @@ describe("settlement lookup", () => {
     });
   });
 
-  it("returns the original's final response once it finishes during the wait", async () => {
+  it("refuses a copy that waited for the original, which receives the success itself", async () => {
     const { engine, ledger, channel } = engineWith();
     const { key, fingerprint, id, response } = await recorded(ledger, channel, { finish: false });
     const answer = engine.answerRepeat("exact", key, fingerprint);
     await ledger.finish(id, "succeeded", response);
-    expect(await answer).toEqual(markRepeat(response, "rail402"));
+    expect(await answer).toEqual(duplicateOf(response));
   });
 
-  it("answers a repeat that loses the claim race from the winner's record", async () => {
+  it("returns the success of a request that was answered pending to one later request only", async () => {
+    const { engine, ledger, channel } = engineWith();
+    const { key, fingerprint, id, response } = await recorded(ledger, channel, { finish: false });
+    await ledger.oweSuccess(id);
+    await ledger.finish(id, "succeeded", response);
+    const answers = await Promise.all(
+      Array.from({ length: 5 }, () => engine.answerRepeat("exact", key, fingerprint)),
+    );
+    expect(answers.filter((answer) => answer?.success)).toEqual([markRepeat(response, "rail402")]);
+    expect(answers.filter((answer) => !answer?.success)).toEqual(
+      Array.from({ length: 4 }, () => duplicateOf(response)),
+    );
+  });
+
+  it("gives no copy the success because of the attempt id it carries, which the buyer can choose", async () => {
+    const attempt = "Zq3-x_9aB2cD4eF6gH8iJk";
+    const { engine, ledger, channel } = engineWith();
+    const { key } = await recorded(ledger, channel, { attempt });
+    const copy = {
+      ...payloadOf("AAAA"),
+      extensions: { rail402: { settlement: { attempt } } },
+    } as PaymentPayload;
+    const answer = await engine.settle(copy, requirementsOf(), {
+      transfer: { from: key.payer },
+      authorization: { nonce: 42n },
+    } as unknown as PreflightedPayment);
+    expect(answer).toMatchObject({ success: false, errorReason: "duplicate_settlement" });
+  });
+
+  it("refuses a repeat that loses the claim race, from the winner's record", async () => {
     const { engine, ledger, channel } = engineWith();
     const { key, fingerprint, response } = await recorded(ledger, channel);
     const payment = {
       transfer: { from: key.payer },
       authorization: { nonce: 42n },
     } as unknown as PreflightedPayment;
-    expect(await engine.settle(payloadOf("AAAA"), requirementsOf(), payment)).toEqual(
-      markRepeat(response, "rail402"),
-    );
+    expect(await engine.settle(payloadOf("AAAA"), requirementsOf(), payment)).toEqual(duplicateOf(response));
     expect(fingerprint).toEqual(fingerprintOf(payloadOf("AAAA"), requirementsOf()));
     expect(await engine.settle(payloadOf("AAAA"), requirementsOf({ amount: "1" }), payment)).toMatchObject({
       errorReason: "settle_exact_stellar_idempotency_conflict",

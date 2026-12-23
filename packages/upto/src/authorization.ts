@@ -124,7 +124,9 @@ export function inspectUptoAuthorization(base64: unknown, contract: string): Ins
       payer,
       rejection: reject(
         "invalid_upto_stellar_payload_wrong_function",
-        `The authorization is for ${functionName} with ${call.args().length} argument(s); expected settle(terms).`,
+        /^\w{1,32}$/.test(functionName)
+          ? `The authorization is for ${functionName} with ${call.args().length} argument(s); expected settle(terms).`
+          : undefined,
       ),
     };
   }

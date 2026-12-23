@@ -110,9 +110,14 @@ describe.skipIf(!available)("service over HTTP with the stock facilitator client
     const settled = await client.settle(payload, requirements);
     expect(settled).toMatchObject({ success: true, network: "stellar:testnet", payer: payer.publicKey() });
     expect(settled.transaction).toMatch(/^[0-9a-f]{64}$/);
-    // A repeat gets the recorded result; the repeat marker arrives in EXTENSION-RESPONSES.
+    // The success is returned once: a repeat is refused, naming the transaction; the repeat marker arrives in EXTENSION-RESPONSES.
     const { extensionResponses, ...again } = await client.settle(payload, requirements);
-    expect(again).toEqual(settled);
+    expect(again).toMatchObject({
+      success: false,
+      errorReason: "duplicate_settlement",
+      transaction: settled.transaction,
+      payer: payer.publicKey(),
+    });
     expect(extensionResponses).toEqual({ rail402: { settlement: { repeat: true, settledBy: "rail402" } } });
     expect(await net.tokenBalance(usdc.sac, seller.publicKey())).toBeGreaterThanOrEqual(1_000_000n);
   });

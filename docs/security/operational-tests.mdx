@@ -105,12 +105,12 @@ Threats R1 · Private Stellar network (1 s ledgers) and Postgres
 
 **Procedure.** Settle an exact payment, then send the same payload and requirements again, with the in-memory and the Postgres settlement ledger.
 
-**Expected.** The repeat is answered with the recorded response and a repeat marker; one transfer on chain; nothing is submitted again.
+**Expected.** The repeat is refused with duplicate_settlement, naming the transaction, and a repeat marker; one transfer on chain; nothing is submitted again.
 
 **Tests**
 
-- [`apps/rail402/test/idempotency.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/rail402/test/idempotency.integration.test.ts): answers a sequential repeat with the recorded response, marked as a repeat
-- [`packages/facilitator/test/settlement.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/settlement.integration.test.ts): answers a repeated settle with the original result and moves funds once
+- [`apps/rail402/test/idempotency.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/rail402/test/idempotency.integration.test.ts): refuses a sequential repeat of a settled payment, naming its transaction, marked as a repeat
+- [`packages/facilitator/test/settlement.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/settlement.integration.test.ts): refuses a repeated settle with the original transaction and moves funds once
 
 **Observed.** Passed (22,639 ms).
 
@@ -128,12 +128,12 @@ Threats R1, S6 · Private Stellar network (1 s ledgers) and Postgres
 
 **Procedure.** Send five copies of one payment to /settle at the same moment.
 
-**Expected.** One transaction, one transfer; every caller gets the same body; four answers are marked as repeats.
+**Expected.** One transaction, one transfer; one caller gets the success, and four are refused with duplicate_settlement, naming the transaction, and marked as repeats.
 
 **Tests**
 
-- [`apps/rail402/test/idempotency.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/rail402/test/idempotency.integration.test.ts): settles 5 concurrent repeats once: one transfer, one original, identical bodies
-- [`packages/facilitator/test/settlement.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/settlement.integration.test.ts): settles concurrent duplicates exactly once, all callers getting the same result
+- [`apps/rail402/test/idempotency.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/rail402/test/idempotency.integration.test.ts): settles 5 concurrent repeats once: one transfer, one success, four refusals that name it
+- [`packages/facilitator/test/settlement.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/settlement.integration.test.ts): settles concurrent duplicates exactly once, one caller getting the success
 
 **Observed.** Passed (23,730 ms).
 

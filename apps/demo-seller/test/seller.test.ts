@@ -463,7 +463,10 @@ describe("demo seller serving each payment once", () => {
         ]);
         const refused = answers.filter((answer) => answer.status === 402);
         for (const { settlement } of refused) {
-          expect(settlement).toMatchObject({ success: false, errorReason: "seller_settlement_repeat" });
+          // Refused before the handler while the first copy is served, or at settlement after it.
+          if (settlement !== undefined) {
+            expect(settlement).toMatchObject({ success: false, errorReason: "seller_settlement_repeat" });
+          }
         }
         expect(paid.settlements()).toBe(1);
       } finally {

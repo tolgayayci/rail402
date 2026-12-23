@@ -26,6 +26,7 @@ import {
   httpRoute,
   param,
   setUptoCharge,
+  withPaymentLock,
   withSettleDedupe,
   type PaymentOption,
 } from "@rail402.dev/sdk/seller";
@@ -133,11 +134,14 @@ export function createSeller(options: SellerOptions): Express {
   // The facilitator limits this seller by its address: payments that only have the right shape, from
   // anyone, must not use up what paying buyers need. Counted on every resource server.
   const limits = new PaidRequestLimits(options.paidLimits ?? DEFAULT_PAID_LIMITS);
-  const resourceServer = new x402ResourceServer(facilitator)
-    .register(network, new ExactStellarScheme())
-    .registerExtension(bazaarResourceServerExtension)
-    .registerExtension(paymentIdentifierResourceServerExtension)
-    .onBeforeVerify(limits.beforeVerify);
+  // Copies of a payment that is still being served are refused before the work, not after it.
+  const resourceServer = withPaymentLock(
+    new x402ResourceServer(facilitator)
+      .register(network, new ExactStellarScheme())
+      .registerExtension(bazaarResourceServerExtension)
+      .registerExtension(paymentIdentifierResourceServerExtension)
+      .onBeforeVerify(limits.beforeVerify),
+  );
   const pay = (amount: string): PaymentOption => exactOption(options.payTo, amount, options.asset, network);
 
   const weather = httpRoute({
@@ -187,10 +191,12 @@ export function createSeller(options: SellerOptions): Express {
   // then fails only those, never the exact routes.
   const metered = options.metered !== false;
   const meteredServer = metered
-    ? new x402ResourceServer(facilitator)
-        .register(network, new UptoStellarServerScheme())
-        .registerExtension(bazaarResourceServerExtension)
-        .onBeforeVerify(limits.beforeVerify)
+    ? withPaymentLock(
+        new x402ResourceServer(facilitator)
+          .register(network, new UptoStellarServerScheme())
+          .registerExtension(bazaarResourceServerExtension)
+          .onBeforeVerify(limits.beforeVerify),
+      )
     : undefined;
   const meteredPayment = metered ? meteredOption(options.payTo, options.asset, network) : undefined;
   const history = meteredPayment === undefined ? undefined : declareHistoryRoute(meteredPayment);

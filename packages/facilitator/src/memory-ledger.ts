@@ -36,6 +36,8 @@ export class MemorySettlementLedger implements SettlementLedger {
   private readonly byKey = new Map<string, string>();
   /** Fees reserved by claims that have not recorded an envelope yet, by record id. */
   private readonly reserved = new Map<string, bigint>();
+  /** Settlements whose success one more request may receive, by record id. */
+  private readonly owed = new Set<string>();
   private readonly spend: { network: string; kind: string; fee: bigint; at: number }[] = [];
   private readonly spendById = new Map<string, { fee: bigint }>();
 
@@ -137,6 +139,16 @@ export class MemorySettlementLedger implements SettlementLedger {
     if (record?.state !== "submitted" || record.channelReleased === true) return Promise.resolve(false);
     this.records.set(id, { ...record, channelReleased: true });
     return Promise.resolve(true);
+  }
+
+  oweSuccess(id: string): Promise<void> {
+    this.owed.add(id);
+    return Promise.resolve();
+  }
+
+  takeOwedSuccess(id: string): Promise<boolean> {
+    if (this.records.get(id)?.state !== "succeeded") return Promise.resolve(false);
+    return Promise.resolve(this.owed.delete(id));
   }
 
   endSend(id: string, send: string, accepted: boolean): Promise<void> {

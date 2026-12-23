@@ -60,11 +60,17 @@ const CHANNELS = 12;
 
 const REPEAT = { rail402: { settlement: { repeat: true, settledBy: "rail402" } } };
 
-/** The response body without its server-internal extension responses. */
-function bodyOf(response: SettleResponse): SettleResponse {
-  const { extensionResponses: _internal, ...body } = response;
-  return body;
-}
+/** What a repeat of a payment whose success was already returned is answered: refused, naming it. */
+const duplicateOf = (first: SettleResponse) => ({
+  success: false,
+  errorReason: "duplicate_settlement",
+  errorMessage: expect.stringContaining(first.transaction) as string,
+  transaction: first.transaction,
+  network: first.network,
+  payer: first.payer,
+  ...(first.amount === undefined ? {} : { amount: first.amount }),
+  extensionResponses: REPEAT,
+});
 
 describe.skipIf(!available)("settlement idempotency on a live network", () => {
   let usdc: IssuedAsset;
@@ -181,7 +187,7 @@ describe.skipIf(!available)("settlement idempotency on a live network", () => {
 
     const START = 1_000_000_000n; // net.holders(…, "100") in base units
 
-    it("answers a sequential repeat with the recorded response, marked as a repeat", async () => {
+    it("refuses a sequential repeat of a settled payment, naming its transaction, marked as a repeat", async () => {
       const facilitator = setup();
       const [payer] = (await net.holders(usdc, 1, "100")) as [Keypair];
       const { payload, requirements } = await pay(payer, 1_000_000n);
@@ -190,11 +196,11 @@ describe.skipIf(!available)("settlement idempotency on a live network", () => {
       expect(first).toMatchObject({ success: true, payer: payer.publicKey() });
       expect(first.extensionResponses).toBeUndefined();
       const again = await facilitator.core.settle(payload, requirements);
-      expect(again).toEqual(markRepeat(first, "rail402"));
+      expect(again).toEqual(duplicateOf(first));
       expect(await net.tokenBalance(usdc.sac, payer.publicKey())).toBe(START - 1_000_000n);
     });
 
-    it("settles 5 concurrent repeats once: one transfer, one original, identical bodies", async () => {
+    it("settles 5 concurrent repeats once: one transfer, one success, four refusals that name it", async () => {
       const facilitator = setup();
       const [payer] = (await net.holders(usdc, 1, "100")) as [Keypair];
       const { payload, requirements } = await pay(payer, 2_000_000n);
@@ -205,14 +211,13 @@ describe.skipIf(!available)("settlement idempotency on a live network", () => {
       const originals = results.filter((result) => result.extensionResponses === undefined);
       expect(originals).toHaveLength(1);
       for (const result of results) {
-        expect(bodyOf(result)).toEqual(originals[0]);
-        if (result !== originals[0]) expect(result.extensionResponses).toEqual(REPEAT);
+        if (result !== originals[0]) expect(result).toEqual(duplicateOf(originals[0] as SettleResponse));
       }
       expect(originals[0]?.success).toBe(true);
       expect(await net.tokenBalance(usdc.sac, payer.publicKey())).toBe(START - 2_000_000n);
     });
 
-    it("returns the original success after the authorization expired", async () => {
+    it("names the settled transaction to a repeat after the authorization expired", async () => {
       const facilitator = setup();
       const [payer] = (await net.holders(usdc, 1, "100")) as [Keypair];
       const expirationLedger = (await net.latestLedger()) + 8;
@@ -228,12 +233,12 @@ describe.skipIf(!available)("settlement idempotency on a live network", () => {
         isValid: false,
         invalidReason: "invalid_exact_stellar_signature_expired",
       });
-      // …but the repeat of a settled one gets its recorded result.
-      expect(await facilitator.core.settle(payload, requirements)).toEqual(markRepeat(first, "rail402"));
+      // …but the repeat of a settled one still names its transaction.
+      expect(await facilitator.core.settle(payload, requirements)).toEqual(duplicateOf(first));
       expect(await net.tokenBalance(usdc.sac, payer.publicKey())).toBe(START - 1_000_000n);
     });
 
-    it("returns the stored success while the sponsor guard is closed", async () => {
+    it("answers a repeat while the sponsor guard is closed", async () => {
       let open = true;
       const facilitator = setup({
         guard: {
@@ -247,7 +252,7 @@ describe.skipIf(!available)("settlement idempotency on a live network", () => {
       expect(first.success).toBe(true);
 
       open = false;
-      expect(await facilitator.core.settle(payload, requirements)).toEqual(markRepeat(first, "rail402"));
+      expect(await facilitator.core.settle(payload, requirements)).toEqual(duplicateOf(first));
       const fresh = await pay(payer, 1_000_000n);
       expect(await facilitator.core.settle(fresh.payload, fresh.requirements)).toMatchObject({
         success: false,
@@ -347,6 +352,13 @@ describe.skipIf(!available)("settlement idempotency on a live network", () => {
       await expect.poll(async () => (await facilitator.reconcile()) > 0, { timeout: 30_000 }).toBe(true);
       expect(await facilitator.core.settle(payload, requirements)).toMatchObject({
         success: true,
+        transaction: pending.transaction,
+        extensionResponses: REPEAT,
+      });
+      // The pending answer left the success open for one request; the next copy is refused.
+      expect(await facilitator.core.settle(payload, requirements)).toMatchObject({
+        success: false,
+        errorReason: "duplicate_settlement",
         transaction: pending.transaction,
         extensionResponses: REPEAT,
       });
@@ -474,7 +486,7 @@ describe.skipIf(!available)("settlement idempotency on a live network", () => {
         const first = await facilitator.core.settle(payload, at(300_000n));
         expect(first).toMatchObject({ success: true, amount: "300000", payer: payer.publicKey() });
         const sent = proxy.sent.length;
-        expect(await facilitator.core.settle(payload, at(300_000n))).toEqual(markRepeat(first, "rail402"));
+        expect(await facilitator.core.settle(payload, at(300_000n))).toEqual(duplicateOf(first));
         const conflict = await facilitator.core.settle(payload, at(500_000n));
         expect(conflict).toMatchObject({
           success: false,
@@ -520,7 +532,7 @@ describe.skipIf(!available)("settlement idempotency on a live network", () => {
         });
       });
 
-      it("returns the original success after the authorization expired", async () => {
+      it("names the settled transaction to a repeat after the authorization expired", async () => {
         const facilitator = setup();
         const [payer] = (await net.holders(usdc, 1, "100")) as [Keypair];
         const expirationLedger = (await net.latestLedger()) + 8;
@@ -535,7 +547,7 @@ describe.skipIf(!available)("settlement idempotency on a live network", () => {
           isValid: false,
           invalidReason: "invalid_upto_stellar_signature_expired",
         });
-        expect(await facilitator.core.settle(payload, at(250_000n))).toEqual(markRepeat(first, "rail402"));
+        expect(await facilitator.core.settle(payload, at(250_000n))).toEqual(duplicateOf(first));
         expect(await net.tokenBalance(usdc.sac, payer.publicKey())).toBe(START - 250_000n);
       });
 
@@ -603,7 +615,7 @@ describe.skipIf(!available)("settlement idempotency on a live network", () => {
       expect(first.extensionResponses).toBeUndefined();
       const again = await client.settle(payload, requirements);
       expect(again.extensionResponses).toEqual(REPEAT);
-      expect(bodyOf(again)).toEqual(first);
+      expect(again).toEqual(duplicateOf(first));
 
       const exposition = await service.metrics.registry.metrics();
       expect(exposition).toContain(

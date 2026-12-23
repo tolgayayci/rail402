@@ -12,7 +12,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Keypair } from "@stellar/stellar-sdk";
 import { HTTPFacilitatorClient } from "@x402/core/http";
-import type { SettleResponse } from "@x402/core/types";
 import {
   LocalNetwork,
   onChainSettlement,
@@ -36,11 +35,6 @@ const BATCHES = 3;
 const SIZE = 20;
 const AMOUNT = 1_000_000n;
 const START = 100_000_000n; // net.holders(…, "10") in base units
-
-function bodyOf(response: SettleResponse): SettleResponse {
-  const { extensionResponses: _internal, ...body } = response;
-  return body;
-}
 
 async function ready(service: RunningService): Promise<void> {
   const deadline = Date.now() + 60_000;
@@ -121,12 +115,17 @@ describe.skipIf(!available)("two service replicas on one Postgres", () => {
         ),
       );
 
-      // 40 responses, identical per pair; one of each pair settled it, the other is the repeat.
-      for (const [fromA, fromB] of answered) {
-        expect(fromA).toMatchObject({ success: true, network: NETWORK });
-        expect(bodyOf(fromB)).toEqual(bodyOf(fromA));
-        const marked = [fromA, fromB].filter((result) => result.extensionResponses !== undefined);
-        expect(marked).toHaveLength(1);
+      // One of each pair settled it and got the success; the other is refused, naming its transaction.
+      for (const pair of answered) {
+        const [settled, ...others] = pair.filter((result) => result.success);
+        expect(settled).toMatchObject({ network: NETWORK });
+        expect(others).toEqual([]);
+        expect(settled?.extensionResponses).toBeUndefined();
+        expect(pair.find((result) => !result.success)).toMatchObject({
+          errorReason: "duplicate_settlement",
+          transaction: settled?.transaction,
+          extensionResponses: { rail402: { settlement: { repeat: true } } },
+        });
       }
       const hashes = new Set(answered.map(([fromA]) => fromA.transaction));
       expect(hashes.size).toBe(SIZE);

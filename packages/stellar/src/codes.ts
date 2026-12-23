@@ -52,6 +52,12 @@ export const exactStellarCodes = defineCodes({
     reason:
       "The settlement transaction was submitted but is not yet confirmed; reconcile the returned transaction hash before retrying.",
   },
+  duplicate_settlement: {
+    status: 409,
+    retryable: false,
+    reason:
+      "This payment was already settled and its success was already returned; it pays for one response only.",
+  },
 
   // --- upstream @x402/stellar exact scheme -------------------------------------------------------
   unsupported_scheme: {

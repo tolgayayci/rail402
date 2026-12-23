@@ -166,6 +166,8 @@ interface SettlementRecord extends SettlementContext {
   state: "running" | "pending" | "final";
   /** Kept for repeats while the latest ledger is at most this: `E`, or longer once it was pending. */
   keepUntilLedger: number;
+  /** Set once a success was returned: it pays for one response. */
+  answered?: boolean;
   /** Never rejects. */
   result: Promise<SettleResponse>;
 }
@@ -191,8 +193,11 @@ const PENDING_RETENTION_LEDGERS = 17_280;
  * most the accepted cap), simulates again, and submits the invocation: the transaction source is
  * one of the signers (its sequence number), the operation source is the settlement authority
  * (whose `SOURCE_ACCOUNT` authorization binds the amount), and an optional fee-bump signer pays the
- * fee. One authorization is submitted at most once: a repeat of the same settlement returns the
- * same result, and a repeat for a different amount is refused with the original transaction.
+ * fee. One authorization is submitted at most once, and its success is returned once: a later repeat is
+ * refused with `duplicate_settlement` and the original transaction, so a seller that serves on success
+ * serves one response per payment. A repeat of a failure gets the same failure, and a repeat for a
+ * different amount is refused with the original transaction. `verify` refuses an authorization that is
+ * being settled or was.
  *
  * A settlement whose transaction may have been broadcast is never answered as failed without its
  * hash: when `sendTransaction` throws, or confirmation runs out of attempts, the answer is
@@ -304,6 +309,9 @@ export class UptoStellarScheme implements SchemeNetworkFacilitator {
       if (!checking.ok) return invalid(checking.rejection, checking.payer);
       const { checked } = checking;
       payer = checked.payment.payer;
+      if (this.settlements.has(settlementKey(checked))) {
+        return invalid(reject("invalid_upto_stellar_payload_nonce_already_used"), payer);
+      }
       const simulated = await this.simulate(checked, new Account(this.firstSigner().address, "0"));
       if (!simulated.ok) return invalid(simulated.rejection, payer);
       return { isValid: true, payer };
@@ -333,7 +341,7 @@ export class UptoStellarScheme implements SchemeNetworkFacilitator {
           LATE_REFUSALS.has(checking.rejection.code) && requested !== undefined
             ? await this.lateRecord(network, settlementHash(payload, requested), requirements)
             : undefined;
-        if (late !== undefined) return await this.recheck(late);
+        if (late !== undefined) return answerOnce(late, await this.recheck(late));
         return failed(network, checking.rejection, checking.payer, amount);
       }
       const { checked } = checking;
@@ -341,7 +349,7 @@ export class UptoStellarScheme implements SchemeNetworkFacilitator {
 
       const latest = (await checked.rpc.getLatestLedger()).sequence;
       this.prune(latest);
-      const key = `${network}:${payer}:${checked.payment.authorization.nonce.toString()}`;
+      const key = settlementKey(checked);
       const payloadHash = settlementHash(payload, checked.payment.amount);
       const existing = this.settlements.get(key);
       if (existing !== undefined) {
@@ -369,7 +377,7 @@ export class UptoStellarScheme implements SchemeNetworkFacilitator {
             original.transaction,
           );
         }
-        return await this.recheck(existing);
+        return answerOnce(existing, await this.recheck(existing));
       }
 
       const record: SettlementRecord = {
@@ -391,7 +399,7 @@ export class UptoStellarScheme implements SchemeNetworkFacilitator {
       if (!response.success && response.transaction === "" && !isPending(response)) {
         this.forget(key, record);
       }
-      return response;
+      return answerOnce(record, response);
     } catch (error) {
       return failed(network, reject("unexpected_settle_error", errorMessage(error)), payer, amount);
     }
@@ -728,8 +736,8 @@ export class UptoStellarScheme implements SchemeNetworkFacilitator {
         ) {
           result = wrapped;
           landedIn = envelopeHash(wrapped, network) ?? inner;
-        } else if (wrapped === undefined) {
-          // Unknown whether the inner transaction landed: absence is not proven this round.
+        } else if (wrapped === undefined || !provenAbsent(wrapped, context)) {
+          // The node that answered may be behind: absence of the inner transaction is not proven this round.
           result = undefined;
         }
       }
@@ -754,7 +762,7 @@ export class UptoStellarScheme implements SchemeNetworkFacilitator {
       if (
         result?.status === rpc.Api.GetTransactionStatus.NOT_FOUND &&
         provenAbsent(result, context) &&
-        (await nonceUnused(client, context))
+        (await nonceUnused(client, context, result.latestLedger))
       ) {
         return failed(
           network,
@@ -880,6 +888,38 @@ function isPending(response: SettleResponse): boolean {
 }
 
 /**
+ * The key of a payment's settlement record: its payer and authorization nonce on the network.
+ *
+ * @param checked - The checked payment
+ * @returns The key
+ */
+function settlementKey({ network, payment }: Checked): string {
+  return `${network}:${payment.payer}:${payment.authorization.nonce.toString()}`;
+}
+
+/**
+ * Returns a settlement's success once; any later request for it is refused with its transaction.
+ *
+ * @param record - The recorded settlement
+ * @param response - Its answer
+ * @returns The answer to give
+ */
+function answerOnce(record: SettlementRecord, response: SettleResponse): SettleResponse {
+  if (!response.success) return response;
+  if (record.answered === true) {
+    return failed(
+      record.network,
+      reject("duplicate_settlement"),
+      record.payer,
+      record.amount.toString(),
+      response.transaction,
+    );
+  }
+  record.answered = true;
+  return response;
+}
+
+/**
  * A transaction lookup; `undefined` when the RPC call failed.
  *
  * @param client - The network's RPC client
@@ -921,13 +961,18 @@ function envelopeHash(
  *
  * @param client - The network's RPC client
  * @param context - The settlement
- * @returns False when the nonce was consumed or could not be read
+ * @param asOfLedger - The ledger the transaction was not found at: an older read is no evidence
+ * @returns False when the nonce was consumed or could not be read as of that ledger
  */
-async function nonceUnused(client: UptoRpc, context: SettlementContext): Promise<boolean> {
+async function nonceUnused(
+  client: UptoRpc,
+  context: SettlementContext,
+  asOfLedger: number,
+): Promise<boolean> {
   if (client.getLedgerEntries === undefined) return true;
   try {
-    const { entries } = await client.getLedgerEntries(nonceLedgerKey(context.payer, context.nonce));
-    return entries.length === 0;
+    const read = await client.getLedgerEntries(nonceLedgerKey(context.payer, context.nonce));
+    return read.entries.length === 0 && read.latestLedger >= asOfLedger;
   } catch {
     return false;
   }

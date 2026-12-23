@@ -535,15 +535,15 @@ async function exactCases(seller: Keypair) {
   const payerC = await payer();
   await check(
     "replay-idempotent",
-    "the same payment settled twice moves funds once, same result",
+    "the same payment settled twice moves funds once; the repeat is refused and names the transaction",
     ["idempotency"],
     async () => {
       const { payload, requirements } = await pay(payerC, seller.publicKey(), scaled(1_000_000n));
       const { hash } = await settleAndProve(payload, requirements, payerC.publicKey());
       const before = await balance(payerC.publicKey());
       const again = await settle(payload, requirements);
-      strictEqual(again.body.success, true);
-      strictEqual(again.body.transaction, hash, "the repeat answers with the original transaction");
+      strictEqual(again.body.errorReason, "duplicate_settlement");
+      strictEqual(again.body.transaction, hash, "the refusal names the original transaction");
       deepStrictEqual(
         again.extensions?.rail402?.settlement,
         { repeat: true, settledBy: "rail402" },
@@ -563,7 +563,11 @@ async function exactCases(seller: Keypair) {
       const { payload, requirements } = await pay(payerI, seller.publicKey(), scaled(1_000_000n));
       const before = await balance(payerI.publicKey());
       const answers = await Promise.all([settle(payload, requirements), settle(payload, requirements)]);
-      for (const answer of answers) strictEqual(answer.body.success, true, JSON.stringify(answer.body));
+      strictEqual(
+        answers.filter((answer) => answer.body.success).length,
+        1,
+        "one of the two gets the success",
+      );
       const [first, second] = answers;
       strictEqual(first.body.transaction, second.body.transaction, "one transaction for both");
       strictEqual(
@@ -830,7 +834,7 @@ async function exactCases(seller: Keypair) {
   const payerJ = await payer();
   await check(
     "replay-late",
-    "a repeat after the authorization expired returns the original success and moves nothing",
+    "a repeat after the authorization expired is refused, names the original transaction and moves nothing",
     ["idempotency", "expiration"],
     async () => {
       // Short enough to wait out, long enough that building and settling the payment over a slow RPC
@@ -845,11 +849,8 @@ async function exactCases(seller: Keypair) {
       }
       const before = await balance(payerJ.publicKey());
       const late = await settle(payload, requirements);
-      deepStrictEqual(
-        late.body,
-        { success: true, transaction: hash, network: NETWORK, payer: payerJ.publicKey() },
-        "the late repeat returns the original success",
-      );
+      strictEqual(late.body.errorReason, "duplicate_settlement");
+      strictEqual(late.body.transaction, hash, "the late repeat names the original transaction");
       strictEqual(late.extensions?.rail402?.settlement?.repeat, true, "the late repeat is marked");
       strictEqual(await balance(payerJ.publicKey()), before, "no second debit");
       current?.observe("expirationLedger", expiration);
@@ -1134,13 +1135,14 @@ async function uptoCases(supported: unknown, seller: Keypair) {
   const repeat = await payer();
   await upto(
     "upto-repeat-different-amount",
-    "upto: a repeat for the same amount answers the original; another amount is a conflict, never a second charge",
+    "upto: a repeat for the same amount is refused and names the original; another amount is a conflict, never a second charge",
     ["scheme-upto", "idempotency", "rejection-codes"],
     async () => {
       const { payload, published, at } = await payUpto(repeat);
       const { hash } = await settleAndProve(payload, at(scaled(300_000n)), repeat.publicKey(), published);
       const again = await settle(payload, at(scaled(300_000n)));
-      strictEqual(again.body.transaction, hash, "the repeat answers the original transaction");
+      strictEqual(again.body.errorReason, "duplicate_settlement");
+      strictEqual(again.body.transaction, hash, "the refusal names the original transaction");
       deepStrictEqual(again.extensions?.rail402?.settlement, { repeat: true, settledBy: "rail402" });
       const other = await settle(payload, at(scaled(500_000n)));
       strictEqual(other.body.errorReason, "settle_upto_stellar_idempotency_conflict");
@@ -1160,7 +1162,11 @@ async function uptoCases(supported: unknown, seller: Keypair) {
       const answers = await Promise.all(
         Array.from({ length: 5 }, () => settle(payload, at(scaled(250_000n)))),
       );
-      for (const answer of answers) strictEqual(answer.body.success, true, JSON.stringify(answer.body));
+      strictEqual(
+        answers.filter((answer) => answer.body.success).length,
+        1,
+        "one of the five gets the success",
+      );
       const hashes = new Set(answers.map((answer) => answer.body.transaction));
       strictEqual(hashes.size, 1, "every answer names the same transaction");
       const [hash = ""] = hashes;

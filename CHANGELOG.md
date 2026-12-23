@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- **A payment's success is returned once.** `/settle` answers the success of a settled payment to one request, and
+  refuses every other request for it, concurrent or later, with the new code `duplicate_settlement`, the
+  transaction's hash and the repeat marker. Before, every repeat got the recorded success, so a seller on stock
+  middleware could serve several copies of one payment sent at the same moment. When the first request was
+  answered `settlement_pending`, one later request receives the success. Repeats of failed and expired
+  settlements, and the refusal of other terms, are unchanged. A client that repeats `/settle` after losing the
+  answer now finds the transaction in the refusal instead of a success.
+- `withSettleDedupe` reads that refusal: a payment settled by its own attempt whose answer was lost is still served
+  once. An earlier SDK also serves each payment once, but refuses that buyer.
+- **`withPaymentLock`** (`@rail402.dev/sdk/seller`) runs a seller's handler once for copies of one payment sent
+  together: the first verified copy takes a lock, the others are refused with `seller_payment_in_progress`
+  before the handler, and a failed handler or settlement frees it. It works for `exact` and `upto`; replicas
+  share a `PaymentLocks`. The demo seller uses it.
+- `SettlementLedger` gains the optional `oweSuccess` and `takeOwedSuccess`; a ledger without them refuses every
+  repeat of a settled payment. Migration `0038` adds the column they use.
+
 ## 0.5.13 — 2026-12-20
 
 The npm packages stay at 0.5.7.

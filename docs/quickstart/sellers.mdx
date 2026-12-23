@@ -93,9 +93,10 @@ node seller.ts
   `amount: "100000"` (7 decimals) of contract `CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA`.
 - `x402ResourceServer` reads `/supported` from the facilitator, so the payment requirements carry
   `extra: { areFeesSponsored: true }`.
-- `withSettleDedupe` serves each settled payment once. Rail402 answers every `/settle` of the same payment
-  with its success, and copies of a payment sent at the same time all pass `/verify` before the first one
-  settles; the wrapper refuses the copies with `seller_settlement_repeat`. See
+- `withSettleDedupe` serves each settled payment once. Copies of a payment sent at the same time all pass
+  `/verify` before the first one settles. Rail402 returns a payment's success to one request and refuses the
+  copies; the wrapper gives the same guarantee with any facilitator, and serves the buyer when Rail402's
+  first answer was lost on the way. See
   [Serve each payment once](/sellers/helpers#serve-each-payment-once).
 - `bazaarResourceServerExtension` and `declareDiscoveryExtension` publish the route's discovery metadata:
   the query parameters it takes, their JSON Schema, and an example output.

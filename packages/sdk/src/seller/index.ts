@@ -2,6 +2,7 @@ export * from "./codes.ts";
 export * from "./common.ts";
 export * from "./dedupe.ts";
 export * from "./http.ts";
+export * from "./lock.ts";
 export * from "./mcp.ts";
 export * from "./origin.ts";
 export * from "./params.ts";

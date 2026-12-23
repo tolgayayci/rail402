@@ -896,7 +896,11 @@ describe("an exact settlement whose own transaction can never land", () => {
     expect(result).toMatchObject({ success: true, transaction: "d".repeat(64) });
     expect(await ledger.find(intent.key)).toMatchObject({ state: "succeeded", settledBy: "third_party" });
     const repeat = await engine.answerRepeat("exact", intent.key, intent.fingerprint);
-    expect(repeat).toMatchObject({ success: true, transaction: "d".repeat(64) });
+    expect(repeat).toMatchObject({
+      success: false,
+      errorReason: "duplicate_settlement",
+      transaction: "d".repeat(64),
+    });
     expect(repeat === undefined ? undefined : repeatOf(repeat)).toEqual({
       repeat: true,
       settledBy: "third_party",
@@ -941,6 +945,18 @@ describe("an exact settlement whose own transaction can never land", () => {
       repeat: true,
       settledBy: "third_party",
     });
+    // The first request was answered pending: one later request receives the success, and only one.
+    expect(repeat).toMatchObject({ success: true, transaction: "d".repeat(64) });
+    const copies = await Promise.all(
+      Array.from({ length: 3 }, () => engine.answerRepeat("exact", intent.key, intent.fingerprint)),
+    );
+    for (const copy of copies) {
+      expect(copy).toMatchObject({
+        success: false,
+        errorReason: "duplicate_settlement",
+        transaction: "d".repeat(64),
+      });
+    }
     expect(await channels.acquire(0)).toBe(channel.publicKey());
   });
 
@@ -1066,6 +1082,7 @@ describe("an exact settlement whose own transaction failed on chain", () => {
     expect(await engine.reconcile()).toBe(1);
     expect(await ledger.find(intent.key)).toMatchObject({ state: "succeeded", settledBy: "third_party" });
     const repeat = await engine.answerRepeat("exact", intent.key, intent.fingerprint);
+    // The first request was answered pending, so this one receives the success.
     expect(repeat).toMatchObject({ success: true, transaction: "d".repeat(64) });
     // Finishing it released nothing: the channel stays with the settlement that leased it since.
     expect(await channels.inUse()).toBe(1);

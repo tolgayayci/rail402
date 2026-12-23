@@ -665,7 +665,7 @@ describe("validateListing uses the catalog's own rules", () => {
       { network: TESTNET, method: "GET", sandbox },
     );
     const advice = report.lint.find((finding) => finding.code === "seller_param_description_missing");
-    expect(advice?.path).toBe(`input.queryParams.${name}`);
+    expect(advice?.path).toBe("input.queryParams.q[2J ");
     expect(advice?.reason).toBe("input.queryParams.q[2J  has no description.");
   });
 
@@ -816,6 +816,47 @@ describe("settle dedupe", () => {
     expect(repeats).toEqual([{ network: TESTNET, transaction: "cc", detectedBy: "facilitator" }]);
     // A refusal serves nothing, so it does not count as the settlement's serve.
     expect(memory.claim(`${TESTNET}:cc`)).toBe(true);
+  });
+
+  it("judges Rail402's refusal of a repeat like the success it stands for", async () => {
+    const repeats: unknown[] = [];
+    const duplicate = (transaction: string, attempt: string | undefined) =>
+      ({
+        ...marked(transaction, attempt),
+        success: false,
+        errorReason: "duplicate_settlement",
+        errorMessage: "already settled",
+      }) as SettleResponse;
+    const { client } = scripted([
+      new TypeError("fetch failed"),
+      (attempts) => duplicate("d1", attempts[0]),
+      (attempts) => duplicate("d1", attempts[0]),
+      () => duplicate("d2", "started-by-another-seller"),
+      () => duplicate("", undefined),
+    ]);
+    const wrapped = withSettleDedupe(client, { onRepeat: (event) => repeats.push(event) });
+    // The first answer was lost: the buyer paid and was served nothing, so the refusal is served once.
+    await expect(wrapped.settle(payload, requirements)).rejects.toThrow("fetch failed");
+    const served = await wrapped.settle(payload, requirements);
+    expect(served).toMatchObject({ success: true, transaction: "d1" });
+    expect(served.errorReason).toBeUndefined();
+    expect(served.errorMessage).toBeUndefined();
+    for (const transaction of ["d1", "d2"]) {
+      expect(await wrapped.settle(payload, requirements)).toMatchObject({
+        success: false,
+        errorReason: "seller_settlement_repeat",
+        transaction,
+      });
+    }
+    // An off-chain zero has no transaction to serve or remember: the refusal stands.
+    expect(await wrapped.settle(payload, requirements)).toMatchObject({
+      success: false,
+      errorReason: "duplicate_settlement",
+    });
+    expect(repeats).toEqual([
+      { network: TESTNET, transaction: "d1", detectedBy: "facilitator" },
+      { network: TESTNET, transaction: "d2", detectedBy: "facilitator" },
+    ]);
   });
 
   it("serves the first success after the facilitator answered settlement_pending", async () => {

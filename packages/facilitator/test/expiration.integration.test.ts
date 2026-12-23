@@ -24,7 +24,6 @@ import {
   createStellarFacilitator,
   deriveAuthorityKeypair,
   deriveChannelKeypairs,
-  markRepeat,
   provisionAuthority,
   provisionChannels,
   silentObserver,
@@ -186,10 +185,13 @@ describe.skipIf(!available)("authorization expiry for exact payments", () => {
     expect(proxy.sent.length).toBe(submissions);
     expect(await net.tokenBalance(usdc.sac, second.publicKey())).toBe(START);
 
-    // Late repeat: P1 still answers with its original success, and nothing moves again.
-    expect(await facilitator.core.settle(p1.payload, p1.requirements)).toEqual(
-      markRepeat(settled, "rail402"),
-    );
+    // Late repeat: P1 is still answered from its record, naming its transaction, and nothing moves again.
+    expect(await facilitator.core.settle(p1.payload, p1.requirements)).toMatchObject({
+      success: false,
+      errorReason: "duplicate_settlement",
+      transaction: settled.transaction,
+      extensionResponses: { rail402: { settlement: { repeat: true, settledBy: "rail402" } } },
+    });
     expect(proxy.sent.length).toBe(submissions);
     expect(await net.tokenBalance(usdc.sac, first.publicKey())).toBe(START - 1_000_000n);
     expect(finalized.map((event) => event.state)).toEqual(["succeeded"]);
@@ -470,10 +472,13 @@ describe.skipIf(!available)("authorization expiry for upto payments", () => {
     expect(proxy.sent.length).toBe(submissions);
     expect(await net.tokenBalance(usdc.sac, second.address)).toBe(START);
 
-    // Late repeat: the same amount answers the original success; nothing moves again.
-    expect(await facilitator.core.settle(p1.payload, p1.settleRequirements)).toEqual(
-      markRepeat(settled, "rail402"),
-    );
+    // Late repeat: the same amount is refused, naming the original transaction; nothing moves again.
+    expect(await facilitator.core.settle(p1.payload, p1.settleRequirements)).toMatchObject({
+      success: false,
+      errorReason: "duplicate_settlement",
+      transaction: settled.transaction,
+      extensionResponses: { rail402: { settlement: { repeat: true, settledBy: "rail402" } } },
+    });
     expect(proxy.sent.length).toBe(submissions);
     expect(await net.tokenBalance(usdc.sac, first.address)).toBe(START - ACTUAL);
     expect(finalized.map((event) => event.state)).toEqual(["succeeded"]);

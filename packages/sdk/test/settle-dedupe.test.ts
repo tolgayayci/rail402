@@ -4,6 +4,9 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { HTTPFacilitatorClient } from "@x402/core/server";
+import type { FacilitatorClient } from "@x402/core/server";
+import type { PaymentPayload, PaymentRequirements, SettleResponse } from "@x402/core/types";
+import { TESTNET } from "@rail402.dev/stellar";
 import { withSettleDedupe } from "@rail402.dev/sdk/seller";
 import { closeAll, send, signedPayment, sleep, startSeller, startService } from "./settle-harness.ts";
 
@@ -19,6 +22,17 @@ describe("serving each payment once through Rail402", () => {
     rail402.fail("lose");
     expect((await send(seller.base, payment)).paid).toBe(false);
     expect(await send(seller.base, payment)).toEqual({ status: 200, paid: true });
+    expect(await send(seller.base, payment)).toMatchObject({ status: 402, paid: false });
+    expect(seller.served()).toBe(1);
+    expect(rail402.transfers()).toBe(1);
+  });
+
+  it("serves concurrent and later copies of one payment once on a stock seller, without the wrapper", async () => {
+    const rail402 = await startService();
+    const seller = await startSeller(new HTTPFacilitatorClient({ url: rail402.url }));
+    const payment = await signedPayment(seller.base);
+    const copies = await Promise.all(Array.from({ length: 5 }, () => send(seller.base, payment)));
+    expect(copies.filter((copy) => copy.paid)).toHaveLength(1);
     expect(await send(seller.base, payment)).toMatchObject({ status: 402, paid: false });
     expect(seller.served()).toBe(1);
     expect(rail402.transfers()).toBe(1);
@@ -42,6 +56,45 @@ describe("serving each payment once through Rail402", () => {
     expect(await send(after.base, payment)).toMatchObject({ status: 402, paid: false });
     expect(before.served() + after.served()).toBe(1);
     expect(rail402.transfers()).toBe(1);
+  });
+
+  it("resumes an unfinished attempt only for the payment it was made for", async () => {
+    const requirements = {} as PaymentRequirements;
+    const paymentOf = (transaction: string) =>
+      ({ x402Version: 2, payload: { transaction } }) as unknown as PaymentPayload;
+    let attempt: unknown;
+    let answer: "pending" | "repeat" = "pending";
+    const client = {
+      settle: (payload: PaymentPayload): Promise<SettleResponse> => {
+        if (answer === "pending") {
+          attempt = (payload.extensions?.["rail402"] as { settlement: { attempt: string } }).settlement
+            .attempt;
+          return Promise.resolve({
+            success: false,
+            errorReason: "settlement_pending",
+            transaction: "",
+            network: TESTNET,
+          });
+        }
+        const { transaction } = payload.payload as { transaction: string };
+        return Promise.resolve({
+          success: true,
+          transaction: `hash-${transaction}`,
+          network: TESTNET,
+          extensionResponses: { rail402: { settlement: { repeat: true, attempt } } },
+        } as SettleResponse);
+      },
+    } as unknown as FacilitatorClient;
+    const seller = withSettleDedupe(client);
+    await seller.settle(paymentOf("first"), requirements);
+    answer = "repeat";
+    // A payment settled elsewhere, whose buyer sent the first payment's attempt id with it.
+    await expect(seller.settle(paymentOf("other"), requirements)).resolves.toMatchObject({
+      success: false,
+      errorReason: "seller_settlement_repeat",
+    });
+    await expect(seller.settle(paymentOf("first"), requirements)).resolves.toMatchObject({ success: true });
+    await expect(seller.settle(paymentOf("first"), requirements)).resolves.toMatchObject({ success: false });
   });
 
   it("never serves a payment another seller started, though its own copy got no answer", async () => {

@@ -843,7 +843,7 @@ describe("upto facilitator: settle", () => {
     });
     expect(fake.sent).toHaveLength(0);
     expect(fake.simulated).toHaveLength(1);
-    expect(await scheme.settle(payload, settleRequirements)).toEqual(result);
+    expect((await scheme.settle(payload, settleRequirements)).errorReason).toBe("duplicate_settlement");
     expect((await scheme.settle(payload, requirements({ amount: "1" }))).errorReason).toBe(
       "settle_upto_stellar_idempotency_conflict",
     );
@@ -879,7 +879,7 @@ describe("upto facilitator: settle", () => {
     );
     expect(fake.sent).toHaveLength(1);
     expect(new Set(results.map((result) => result.transaction)).size).toBe(1);
-    expect(results.every((result) => result.success)).toBe(true);
+    expect(results.filter((result) => result.success)).toHaveLength(1);
   });
 
   it("refuses the same authorization for a different amount, naming the original transaction", async () => {
@@ -1184,6 +1184,50 @@ describe("upto facilitator: settle", () => {
     expect(fake.sent).toHaveLength(1);
   });
 
+  it("returns a success once, also to copies sent together, and refuses the payment at verify", async () => {
+    const fake = honest(new FakeRpc());
+    const scheme = facilitator(fake);
+    const { payload, settleRequirements } = await settleRequest(300_000n);
+    const answers = await Promise.all(
+      Array.from({ length: 3 }, () => scheme.settle(payload, settleRequirements)),
+    );
+    const [served, ...refused] = answers.sort((a, b) => Number(b.success) - Number(a.success));
+    expect(served?.success).toBe(true);
+    for (const answer of refused) {
+      expect(answer).toMatchObject({
+        success: false,
+        errorReason: "duplicate_settlement",
+        transaction: served?.transaction,
+        amount: "300000",
+      });
+    }
+    expect(await scheme.verify(payload, requirements())).toMatchObject({
+      isValid: false,
+      invalidReason: "invalid_upto_stellar_payload_nonce_already_used",
+    });
+    expect(fake.sent).toHaveLength(1);
+  });
+
+  it("does not take a node that is behind as proof that a settlement never landed", async () => {
+    const fake = honest(new FakeRpc());
+    const missing = () => {
+      fake.statuses = Array.from({ length: 6 }, () => rpc.Api.GetTransactionStatus.NOT_FOUND);
+    };
+    missing();
+    const scheme = facilitator(fake);
+    const { payload, settleRequirements } = await settleRequest(300_000n);
+    expect((await scheme.settle(payload, settleRequirements)).errorReason).toBe("settlement_pending");
+    fake.ledger = LEDGER + 200;
+    fake.getLedgerEntries = () => Promise.resolve({ entries: [], latestLedger: LEDGER });
+    missing();
+    expect((await scheme.settle(payload, settleRequirements)).errorReason).toBe("settlement_pending");
+    fake.getLedgerEntries = () => Promise.resolve({ entries: [], latestLedger: LEDGER + 200 });
+    missing();
+    expect((await scheme.settle(payload, settleRequirements)).errorReason).toBe(
+      "settle_upto_stellar_transaction_expired",
+    );
+  });
+
   it("lets a payment be retried when an RPC call failed before anything was signed", async () => {
     const fake = honest(new FakeRpc());
     const getAccount = fake.getAccount.bind(fake);
@@ -1216,9 +1260,13 @@ describe("upto facilitator: settle", () => {
       success: true,
       transaction: pending.transaction,
     });
-    // Final now: every later repeat answers the same, until the record is pruned.
+    // Final now, and its success was returned: every later repeat is refused, until the record is pruned.
     fake.statuses = [rpc.Api.GetTransactionStatus.FAILED];
-    expect(await scheme.settle(payload, settleRequirements)).toMatchObject({ success: true });
+    expect(await scheme.settle(payload, settleRequirements)).toMatchObject({
+      success: false,
+      errorReason: "duplicate_settlement",
+      transaction: pending.transaction,
+    });
     expect(fake.sent).toHaveLength(1);
   });
 

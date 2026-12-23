@@ -266,10 +266,15 @@ describe.skipIf(!available)("crash recovery of the service process (SIGKILL)", (
     expect(await net.tokenBalance(usdc.sac, seller.publicKey())).toBe(sellerBefore + amount);
     expect(await leasedChannels(db)).toBe(0);
     expect(await metric(service, "rail402_settlements_reconciled_total", { outcome: "succeeded" })).toBe(1);
-    // A repeat is answered from the record with the original transaction.
+    // A repeat is refused from the record, naming the original transaction.
     const repeat = await settle(service, payment);
     expect(repeat.status).toBe(200);
-    expect(repeat.body).toMatchObject({ success: true, transaction: hash, payer: payer.publicKey() });
+    expect(repeat.body).toMatchObject({
+      success: false,
+      errorReason: "duplicate_settlement",
+      transaction: hash,
+      payer: payer.publicKey(),
+    });
     expect(JSON.parse(Buffer.from(repeat.extensions ?? "", "base64").toString("utf8"))).toMatchObject({
       rail402: { settlement: { repeat: true } },
     });

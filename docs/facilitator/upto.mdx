@@ -231,8 +231,10 @@ tokens they trust.
 One authorization settles at most once. Rail402's settlement ledger keys it by network, payer and nonce, the
 same key as `exact`, because a nonce is per address.
 
-- The same request again (same authorization, same amount) gets the recorded response, marked as a repeat in
-  `EXTENSION-RESPONSES`, and moves funds once.
+- The same request again (same authorization, same amount) moves nothing. Its success was already returned, so
+  it is refused with `duplicate_settlement` and the transaction's hash, marked as a repeat in
+  `EXTENSION-RESPONSES`. When the first request was answered `settlement_pending`, one later request receives
+  the success.
 - The same authorization for a different amount is refused with `settle_upto_stellar_idempotency_conflict`;
   the reason names the amount and transaction of the settlement that holds it.
 - With Postgres, this holds across replicas: an authorization settled concurrently through two replicas lands

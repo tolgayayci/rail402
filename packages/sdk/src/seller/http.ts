@@ -159,7 +159,12 @@ function parsePath(value: unknown): { names: string[]; path: string } {
     throw invalid("path", `must start with "/" and be at most ${String(MAX_PATH_LENGTH)} characters`);
   }
   const names: string[] = [];
+  if (value === "/") return { names, path: value };
   for (const segment of value.split("/").slice(1)) {
+    if (segment === "") {
+      // The stock middleware does not match these, so the route would be served without payment.
+      throw invalid("path", "must not end with a slash or repeat one");
+    }
     const name = PATH_PARAM.exec(segment)?.[1];
     if (name !== undefined) {
       if (names.includes(name)) throw invalid("path", `names the parameter :${name} twice`);

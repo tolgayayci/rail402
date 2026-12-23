@@ -35,6 +35,7 @@ export interface SettlementsTable {
   sends_in_flight: ColumnType<string[], string[] | undefined, string[]>;
   settle_attempt: ColumnType<string | null, string | null | undefined, string | null>;
   channel_released: ColumnType<boolean, boolean | undefined, boolean>;
+  success_owed: ColumnType<boolean, boolean | undefined, boolean>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }

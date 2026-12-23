@@ -182,6 +182,22 @@ export class PostgresSettlementLedger implements SettlementLedger {
     return result.numUpdatedRows === 1n;
   }
 
+  async oweSuccess(id: string): Promise<void> {
+    // Like sends, it leaves updated_at alone: that times the reconciler's idle window.
+    await this.db.updateTable("settlements").set({ success_owed: true }).where("id", "=", id).execute();
+  }
+
+  async takeOwedSuccess(id: string): Promise<boolean> {
+    const result = await this.db
+      .updateTable("settlements")
+      .set({ success_owed: false })
+      .where("id", "=", id)
+      .where("state", "=", "succeeded")
+      .where("success_owed", "=", true)
+      .executeTakeFirst();
+    return result.numUpdatedRows === 1n;
+  }
+
   async finish(
     id: string,
     state: FinalState,

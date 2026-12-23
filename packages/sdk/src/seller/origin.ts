@@ -304,6 +304,7 @@ async function checkFacilitator(
   const extensions = field(supported, "extensions");
   const findings: OriginFinding[] = [];
   for (const option of options) {
+    const scheme = sanitizeLine(option.scheme, 64);
     const kind = Array.isArray(kinds)
       ? (kinds as unknown[]).find(
           (entry) =>
@@ -313,11 +314,9 @@ async function checkFacilitator(
         )
       : undefined;
     if (kind === undefined) {
-      findings.push(finding(`The facilitator does not settle ${option.scheme} on ${option.network}.`));
+      findings.push(finding(`The facilitator does not settle ${scheme} on ${option.network}.`));
     } else if (field(field(kind, "extra"), "areFeesSponsored") !== true) {
-      findings.push(
-        finding(`The facilitator does not sponsor fees for ${option.scheme} on ${option.network}.`),
-      );
+      findings.push(finding(`The facilitator does not sponsor fees for ${scheme} on ${option.network}.`));
     }
   }
   if (!Array.isArray(extensions) || !extensions.includes("bazaar")) {

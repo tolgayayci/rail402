@@ -46,6 +46,11 @@ export const sellerCodes = defineCodes({
     reason:
       "This payment was already settled and served once; a repeated payment signature is not served again.",
   },
+  seller_payment_in_progress: {
+    status: 409,
+    retryable: false,
+    reason: "Another request with this payment is being served; this copy was refused before any work.",
+  },
   seller_asset_not_receivable: {
     status: 400,
     retryable: false,

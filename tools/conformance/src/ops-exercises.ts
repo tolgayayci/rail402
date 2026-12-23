@@ -72,10 +72,13 @@ export const EXERCISES: readonly OpsExercise[] = [
     procedure:
       "Settle an exact payment, then send the same payload and requirements again, with the in-memory and the Postgres settlement ledger.",
     expected:
-      "The repeat is answered with the recorded response and a repeat marker; one transfer on chain; nothing is submitted again.",
+      "The repeat is refused with duplicate_settlement, naming the transaction, and a repeat marker; one transfer on chain; nothing is submitted again.",
     tests: [
-      { file: IDEM, name: "answers a sequential repeat with the recorded response, marked as a repeat" },
-      { file: SI, name: "answers a repeated settle with the original result and moves funds once" },
+      {
+        file: IDEM,
+        name: "refuses a sequential repeat of a settled payment, naming its transaction, marked as a repeat",
+      },
+      { file: SI, name: "refuses a repeated settle with the original transaction and moves funds once" },
     ],
     testnet: ["live-matrix#replay-idempotent", "live-matrix#replay-late"],
   },
@@ -87,10 +90,13 @@ export const EXERCISES: readonly OpsExercise[] = [
     environment: PRIVATE_PG,
     procedure: "Send five copies of one payment to /settle at the same moment.",
     expected:
-      "One transaction, one transfer; every caller gets the same body; four answers are marked as repeats.",
+      "One transaction, one transfer; one caller gets the success, and four are refused with duplicate_settlement, naming the transaction, and marked as repeats.",
     tests: [
-      { file: IDEM, name: "settles 5 concurrent repeats once: one transfer, one original, identical bodies" },
-      { file: SI, name: "settles concurrent duplicates exactly once, all callers getting the same result" },
+      {
+        file: IDEM,
+        name: "settles 5 concurrent repeats once: one transfer, one success, four refusals that name it",
+      },
+      { file: SI, name: "settles concurrent duplicates exactly once, one caller getting the success" },
     ],
     testnet: ["live-matrix#replay-concurrent"],
   },

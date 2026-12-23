@@ -74,8 +74,7 @@ describe("the workspace code registry", () => {
       for (const [code, spec] of Object.entries(group.codes)) {
         expect(spec.reason.trim(), code).not.toBe("");
         expect(spec.reason.length, code).toBeLessThanOrEqual(300);
-        if (group.id !== "seller")
-          expect(group.paid(code), code).toMatch(/^(none|not_settled|settled|unknown)$/);
+        if (group.id !== "seller") expect(group.paid(code), code).toMatch(/^(none|settled|unknown)$/);
       }
     }
   });

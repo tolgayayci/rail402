@@ -94,7 +94,10 @@ export function normalizeVerify(response: VerifyResponse): VerifyResponse {
 /** The key under which Rail402 reports on a settlement in the response's `extensionResponses`. */
 export const RAIL402_EXTENSION = "rail402";
 
-/** Marks a settle response that was answered from an existing settlement instead of starting one. */
+/**
+ * Marks a settle response, a success or a refusal, that was answered from an existing settlement instead
+ * of starting one.
+ */
 export interface SettlementRepeat {
   readonly repeat: true;
   readonly settledBy: SettledBy;
@@ -130,9 +133,9 @@ export function attemptOf(payload: PaymentPayload): { readonly attempt?: string 
 }
 
 /**
- * The recorded response with the repeat marker in its server-internal `extensionResponses`. The
+ * The answer to a repeat with the repeat marker in its server-internal `extensionResponses`. The
  * HTTP service moves `extensionResponses` into the `EXTENSION-RESPONSES` header, so the marker reaches
- * the resource server and never the buyer, and the body stays the recorded response. `attempt` is the
+ * the resource server and never the buyer, and the body stays the answer. `attempt` is the
  * settle attempt id the settlement was started with.
  */
 export function markRepeat(response: SettleResponse, settledBy: SettledBy, attempt?: string): SettleResponse {

@@ -257,13 +257,14 @@ function describeProperties(schema: unknown, path: string, findings: LintFinding
   const properties = field(schema, "properties");
   if (properties !== null && typeof properties === "object" && !Array.isArray(properties)) {
     for (const [name, property] of Object.entries(properties as Record<string, unknown>)) {
-      const at = `${path}.${name}`;
+      if (findings.length >= 50) return;
+      const at = sanitizeLine(`${path}.${name}`, 300);
       const description = field(property, "description");
       if (typeof description !== "string" || description.trim() === "") {
         findings.push({
           code: "seller_param_description_missing",
           path: at,
-          reason: `${sanitizeLine(at, 300)} has no description.`,
+          reason: `${at} has no description.`,
         });
       }
       describeProperties(property, at, findings, depth + 1);

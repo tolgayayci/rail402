@@ -227,12 +227,17 @@ describe.skipIf(!available)("front-running reconciliation for exact payments", (
       sponsorBefore - (event.feeChargedStroops ?? 0n),
     );
 
-    // A repeat returns the same response, marked as settled by a third party, and moves nothing.
+    // A repeat is refused, naming the same transaction, marked as settled by a third party; nothing moves.
     const sent = proxy.sent.length;
     const repeat = await facilitator.core.settle(payload, requirements);
     expect(repeatOf(repeat)).toEqual({ repeat: true, settledBy: "third_party" });
     const { extensionResponses: _marker, ...body } = repeat;
-    expect(body).toEqual(result);
+    expect(body).toMatchObject({
+      success: false,
+      errorReason: "duplicate_settlement",
+      transaction: result.transaction,
+      payer: result.payer,
+    });
     expect(proxy.sent.length).toBe(sent);
     expect(finalized).toHaveLength(1);
 
@@ -356,7 +361,7 @@ describe.skipIf(!available)("front-running reconciliation for exact payments", (
       expect(signedAuthorizationOf(altered, net.passphrase)?.amount).toBe(PRICE + 1n);
       expect(await findThirdPartySettlement(net.server, altered, net.passphrase)).toEqual({
         found: false,
-        miss: "no_matching_transaction",
+        miss: "consumed_unpaid",
       });
     });
 

@@ -442,8 +442,9 @@ time agreeing.
 
 ## Idempotency
 
-A repeated `/settle` for the same payment returns the recorded response, marked as a repeat in
-`EXTENSION-RESPONSES`, however late it arrives; the same authorization in another envelope, or an `upto`
+A repeated `/settle` for a settled payment moves nothing and is marked as a repeat in `EXTENSION-RESPONSES`,
+however late it arrives. The runs below were recorded when a repeat was answered with the recorded success;
+since then it is refused with `duplicate_settlement` and the same transaction hash. In every version the same authorization in another envelope, or an `upto`
 repeat for another amount, is refused with the scheme's `…_idempotency_conflict` and never charged again.
 
 {/* generated:begin idempotency */}

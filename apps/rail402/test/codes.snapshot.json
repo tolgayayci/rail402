@@ -108,6 +108,10 @@
       "status": 404,
       "retryable": false
     },
+    "duplicate_settlement": {
+      "status": 409,
+      "retryable": false
+    },
     "forbidden": {
       "status": 403,
       "retryable": false
