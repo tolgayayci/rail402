@@ -18,6 +18,7 @@ import {
   facilitatorShown,
   httpExchanges,
   paidAmount,
+  paymentTransfers,
   paysMcpTool,
   requiredOf,
   sdkEvents,
@@ -373,6 +374,30 @@ class StageBuilder {
     return undefined;
   }
 
+  /** What the payer's balance, read before and after the run, shows moved. */
+  private movedText(): string {
+    const { before, after } = this.facts.payerBalance ?? { before: null, after: null };
+    if (before === null || after === null) return "not proven yet";
+    return before === after ? "nothing" : `${before} → ${after} ${this.symbol}`;
+  }
+
+  /** The transfer of `tx` that is this payment, else the first it made. */
+  private transferOf(tx: TxView | undefined): TxView["transfers"][number] | undefined {
+    const auth = this.facts.auth;
+    const own = tx === undefined || auth === undefined ? undefined : paymentTransfers(tx, auth)[0];
+    return own ?? (settlementTx(this.facts) === undefined ? tx?.transfers[0] : undefined);
+  }
+
+  /** What a transfer moved, in its own token: one the page does not know is named by its contract. */
+  private movedBy(transfer: TxView["transfers"][number]): string {
+    const { asset } = this.context.config;
+    if (transfer.contract === asset.contract) return `${transfer.decimal ?? transfer.amount} ${this.symbol}`;
+    return `${transfer.decimal ?? `${transfer.amount} base units`} ${transfer.symbol ?? ""} ${short(transfer.contract)}`.replace(
+      /\s+/g,
+      " ",
+    );
+  }
+
   /** The run's per-call cap, decimal. */
   private runCap(): string | undefined {
     return this.facts.start?.cap ?? undefined;
@@ -717,6 +742,14 @@ class StageBuilder {
     const fac = this.facilitator();
     const upto = this.facts.auth?.scheme === "upto";
     const amountText = this.amount(proven?.atomic ?? requested);
+    const code = trace?.settle?.code ?? settle?.errorReason ?? "settlement failed";
+    const max = this.signedMax();
+    const over =
+      requested !== undefined &&
+      max !== undefined &&
+      /^\d+$/.test(requested) &&
+      /^\d+$/.test(max) &&
+      BigInt(requested) > BigInt(max);
     const facts: StageFact[] = [];
     if (trace?.verify !== undefined) {
       facts.push({
@@ -729,10 +762,13 @@ class StageBuilder {
       facts.push(
         { label: "Asked to settle", value: this.amount(requested) ?? "unknown", mono: true },
         {
-          label: "Refused with",
-          value: trace?.settle?.code ?? settle?.errorReason ?? "settlement failed",
+          label: over ? "Refused with" : "Reported code",
+          value: code,
           mono: true,
         },
+        ...(over || proven?.proven === true
+          ? []
+          : [{ label: "Moved", value: "not proven: only the API says it failed" }]),
       );
     } else {
       facts.push({
@@ -752,10 +788,17 @@ class StageBuilder {
     return {
       kind: "settle",
       chip: upto || success === false ? `/settle ${this.bare(requested) ?? ""}`.trim() : "/verify → /settle",
-      title: success === false ? `${fac} refuses to settle` : `${fac} settles it`,
+      title:
+        success !== false
+          ? `${fac} settles it`
+          : over
+            ? `${fac} refuses to settle`
+            : "The API reports a failed settlement",
       explain:
         success === false
-          ? `The API asked ${fac} to settle ${this.amount(requested) ?? "an amount"}, more than you signed for. ${fac} refused, so nothing was submitted.`
+          ? over
+            ? `The API asked ${fac} to settle ${this.amount(requested) ?? "an amount"}, more than you signed for. ${fac} refused it, and the chain would too.`
+            : "The API says the settlement failed. That is its word: until the chain shows the payment, or your authorization expires, whether it settled is not proven."
           : `The API hands the signed payment to ${fac}. It checks the signature, amount and nonce, submits it to Stellar and pays the network fee itself.`,
       facts: facts.slice(0, 4),
       doc: row.doc,
@@ -772,17 +815,14 @@ class StageBuilder {
       kind: "overcharge-refused",
       chip: "Refused at /settle",
       title: `${this.facilitator()} refuses the overcharge`,
-      explain: `${this.facilitator()} refused to settle more than the cap you signed, so no transaction was sent and nothing moved.`,
+      explain: `${this.facilitator()} refused to settle more than the cap you signed, and the contract cannot move more than that.`,
       facts: [
         { label: "Code", value: code, mono: true },
         ...(traced?.requested === undefined
           ? []
           : [{ label: "Asked", value: this.amount(traced.requested) ?? traced.requested, mono: true }]),
         ...(max === undefined ? [] : [{ label: "Signed for", value: this.amount(max) ?? max, mono: true }]),
-        {
-          label: "Moved",
-          value: this.facts.txs.length === 0 ? "nothing" : `${String(this.facts.txs.length)} transaction`,
-        },
+        { label: "Moved", value: this.movedText() },
       ],
       doc: DOCS.uptoContract,
     };
@@ -791,8 +831,8 @@ class StageBuilder {
   private submitStep(row: Row): StepText {
     const tx = this.tx();
     const proven = settlementTx(this.facts) !== undefined;
-    const transfer = tx?.transfers[0];
-    const amount = transfer === undefined ? undefined : (transfer.decimal ?? undefined);
+    const transfer = this.transferOf(tx);
+    const amount = proven ? this.bare(paidAmount(this.facts)?.atomic) : (transfer?.decimal ?? undefined);
     const payer = this.payer();
     const feeByOther = tx?.feeBump !== null && tx?.feeBump !== undefined && tx.feeBump.feeSource !== payer;
     const facts: StageFact[] = [];
@@ -801,7 +841,7 @@ class StageBuilder {
         { label: "From → to", value: `${short(transfer.from)} → ${short(transfer.to)}`, mono: true },
         {
           label: "Amount",
-          value: `${transfer.decimal ?? transfer.amount} ${transfer.symbol ?? this.symbol}`,
+          value: this.movedBy(transfer),
           mono: true,
         },
       );
@@ -1249,7 +1289,7 @@ class StageBuilder {
             },
           ),
     );
-    const transfer = tx?.transfers[0];
+    const transfer = this.transferOf(tx);
     steps.push(
       tx === undefined
         ? undefined

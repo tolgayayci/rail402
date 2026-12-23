@@ -147,7 +147,7 @@ describe("Bazaar and facilitator proxies", () => {
         new Response("<html>bad gateway</html>", { status: 502, headers: { "content-type": "text/html" } }),
       () => new Response("{not json", { headers: { "content-type": "application/json" } }),
       () =>
-        new Response(`"${"a".repeat(2 * 1_048_576)}"`, { headers: { "content-type": "application/json" } }),
+        new Response(`"${"a".repeat(4 * 1_048_576)}"`, { headers: { "content-type": "application/json" } }),
     ];
     for (const [index, answer] of answers.entries()) {
       bazaar.answer(answer);

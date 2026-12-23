@@ -4,7 +4,7 @@
  * text is the seller's: shown as text only.
  */
 import type { JsonValue, ListingField, ListingView } from "../engine/events.ts";
-import { displayAmount, displayUrl, toAtomic } from "./format.ts";
+import { displayAmount, displayUrl, short, toAtomic } from "./format.ts";
 
 export type BazaarFilter = "all" | "http" | "mcp" | "exact" | "upto" | "verified";
 
@@ -80,12 +80,25 @@ export interface ListingPrice {
   readonly decimal: string | null;
 }
 
-export function listingPrice(listing: ListingView, fallbackSymbol: string): ListingPrice | null {
+/** The price in the configured asset, or in another token named with its contract. */
+export function listingPrice(
+  listing: ListingView,
+  asset: { readonly symbol: string; readonly contract: string },
+): ListingPrice | null {
   const price = listing.price;
   if (price === null) return null;
+  if (price.contract !== asset.contract) {
+    return {
+      amount: price.decimal === null ? price.amount : displayAmount(price.decimal),
+      symbol:
+        `${price.decimal === null ? "base units of" : (price.symbol ?? "")} ${short(price.contract)}`.trim(),
+      upto: price.scheme === "upto",
+      decimal: null,
+    };
+  }
   return {
     amount: price.decimal === null ? price.amount : displayAmount(price.decimal),
-    symbol: price.decimal === null ? "base units" : (price.symbol ?? fallbackSymbol),
+    symbol: price.decimal === null ? "base units" : asset.symbol,
     upto: price.scheme === "upto",
     decimal: price.decimal,
   };

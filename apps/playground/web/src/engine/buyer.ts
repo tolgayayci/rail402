@@ -41,7 +41,7 @@ export function sessionTotalKey(address: string): string {
 export interface PolicyOptions {
   /** The session total, decimal; default the operator's. */
   readonly sessionTotal?: string;
-  /** The per-call ceiling, decimal; default the operator's, never above the session total. */
+  /** The per-call ceiling, decimal; default the operator's, never above it or the session total. */
   readonly perCall?: string;
   /** Recipients refused outright. */
   readonly deny?: readonly string[];
@@ -59,7 +59,8 @@ function lowerOf(a: string, b: string, decimals: number): string {
 export function policyInput(config: PublicConfig, options: PolicyOptions = {}): SpendingPolicyInput {
   const { asset, caps } = config;
   const sessionTotal = options.sessionTotal ?? caps.sessionTotal;
-  const perCall = lowerOf(options.perCall ?? caps.perCallCeiling, sessionTotal, asset.decimals);
+  const lower = (a: string, b: string) => lowerOf(a, b, asset.decimals);
+  const perCall = lower(lower(options.perCall ?? caps.perCallCeiling, caps.perCallCeiling), sessionTotal);
   return {
     assets: [
       { asset: asset.contract, symbol: asset.symbol, decimals: asset.decimals, perCall, sessionTotal },

@@ -22,7 +22,7 @@ export const LISTINGS = Object.freeze({
     method: null,
     toolName: "hourly_forecast",
     description: "Hourly forecast for a city, billed per hour",
-    price: { scheme: "upto", amount: "100000", decimal: "0.01", symbol: "USDC" },
+    price: { scheme: "upto", amount: "100000", decimal: "0.01", symbol: "USDC", contract: IDS.usdc },
     input: {
       fields: [
         field({
@@ -47,7 +47,7 @@ export const LISTINGS = Object.freeze({
     id: IDS.listing.history,
     resource: `${URLS.demoSeller}/history`,
     description: "Daily weather history for a city, billed per day",
-    price: { scheme: "upto", amount: "100000", decimal: "0.01", symbol: "USDC" },
+    price: { scheme: "upto", amount: "100000", decimal: "0.01", symbol: "USDC", contract: IDS.usdc },
     input: {
       fields: [
         field({ name: "city", in: "query", required: true, description: "City name", example: "Istanbul" }),
@@ -66,7 +66,7 @@ export const LISTINGS = Object.freeze({
     resource: `${URLS.demoSeller}/translate`,
     method: "POST",
     description: "Translate a short text into another language",
-    price: { scheme: "exact", amount: "20000", decimal: "0.002", symbol: "USDC" },
+    price: { scheme: "exact", amount: "20000", decimal: "0.002", symbol: "USDC", contract: IDS.usdc },
     input: {
       fields: [
         field({ name: "to", in: "body", required: true, description: "Target language code", example: "tr" }),
@@ -114,7 +114,7 @@ export const LISTINGS = Object.freeze({
     owner: IDS.playgroundPayTo,
     version: 2,
     settlements: 1,
-    price: { scheme: "exact", amount: "100000", decimal: "0.01", symbol: "USDC" },
+    price: { scheme: "exact", amount: "100000", decimal: "0.01", symbol: "USDC", contract: IDS.usdc },
     input: { fields: [field({ name: "city", in: "path", required: true, example: "Ankara" })] },
   }),
 } satisfies Record<string, ListingView>);

@@ -74,7 +74,7 @@ export function ListingPanel({
     );
   }
   const scheme = schemeOf(listing);
-  const price = listingPrice(listing, config.asset.symbol);
+  const price = listingPrice(listing, config.asset);
   const settlements = Math.max(listing.settlements, fresh?.id === listing.id ? fresh.settlements : 0);
   const sellerHref = addressLink(config, listing.owner);
   return (

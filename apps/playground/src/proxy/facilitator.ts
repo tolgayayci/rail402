@@ -18,6 +18,8 @@ const SUPPORTED_MAX_BYTES = 256 * 1_024;
 export class FacilitatorSupported {
   private readonly upstream: UpstreamJson;
   private readonly url: string;
+  /** What the last read that was not refused as busy showed. */
+  private reached = false;
 
   constructor(options: {
     readonly config: PlaygroundConfig;
@@ -43,10 +45,14 @@ export class FacilitatorSupported {
       : this.upstream.get(this.url, SUPPORTED_CACHE_MS, admit);
   }
 
-  /** Whether the facilitator answered `/supported` with 200 (cached for a minute). */
+  /**
+   * Whether the facilitator answered `/supported` with 200 (cached for a minute). A read refused because
+   * visitors used up the upstream budget says nothing about the facilitator: the last answer stands.
+   */
   async reachable(): Promise<boolean> {
     const result = await this.get();
-    return result.ok && result.answer.status === 200;
+    if (result.ok || result.busy !== true) this.reached = result.ok && result.answer.status === 200;
+    return this.reached;
   }
 }
 

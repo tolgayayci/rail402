@@ -125,7 +125,7 @@ describe("swimlane rows", () => {
     expect(rows.find((row) => row.step === "settle")?.sub).toBe("more than you authorized");
     expect(rows.find((row) => row.step === "overcharge-refused")?.fields).toContainEqual({
       key: "moved",
-      value: "nothing: no transaction",
+      value: "nothing: your balance did not change",
       source: "chain",
     });
     expect(rows.find((row) => row.step === "deliver")?.fields).toContainEqual({

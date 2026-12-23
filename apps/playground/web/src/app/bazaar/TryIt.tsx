@@ -71,7 +71,7 @@ export function TryIt({
   }, [focusForm, listing.id]);
 
   const scheme = schemeOf(listing) ?? "exact";
-  const price = listingPrice(listing, config.asset.symbol);
+  const price = listingPrice(listing, config.asset);
   const capCheck = capState(cap, config.caps.perCallCeiling, config.asset.decimals);
   const params = callParams(fields, values);
   const url = params.ok ? callUrl(listing, params.params) : undefined;
@@ -124,7 +124,18 @@ export function TryIt({
     setStartError(null);
     try {
       setHandle(
-        engine.pay({ listingId: listing.id, type: listing.type, params: params.params, cap: capCheck.value }),
+        // Never more than the price on the button: a seller that raised it since is refused.
+        engine.pay({
+          listingId: listing.id,
+          type: listing.type,
+          params: params.params,
+          cap:
+            price === null ||
+            price.decimal === null ||
+            priceAboveCap(price, capCheck.value, config.asset.decimals)
+              ? capCheck.value
+              : price.decimal,
+        }),
       );
     } catch (error) {
       setStartError(toCodedError(error));

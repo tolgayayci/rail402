@@ -11,6 +11,7 @@ import { projectProof, projectVerdict } from "../../src/projection/proof.ts";
 import { projectRows, type Row } from "../../src/projection/rows.ts";
 import { projectStage } from "../../src/projection/stage.ts";
 import { CONFIG } from "../fixtures/config.ts";
+import { IDS } from "../fixtures/ids.ts";
 import { CHECK_RUNS, PAY_MCP_LISTING_RUN, scenarioRun } from "../fixtures/runs.ts";
 
 const context = { config: CONFIG, ours: true };
@@ -231,6 +232,47 @@ describe("rows that describe what was sent", () => {
       title: "The reported transaction is not this payment",
       state: "error",
     });
+  });
+
+  it("does not take a seller's word that a settlement within the cap failed", () => {
+    const failed = rewrite(scenarioRun("upto", "overcharge"), {
+      map: (event) =>
+        event.kind === "http" && event.phase === "response" && event.trace?.settle !== undefined
+          ? { ...event, trace: { ...event.trace, settle: { ...event.trace.settle, requested: "1" } } }
+          : event,
+    });
+    expect(rowOf(failed, "overcharge-refused")).toBeUndefined();
+    expect(stepOf(failed, "settle")).toMatchObject({
+      title: "The API reports a failed settlement",
+      state: "error",
+    });
+    expect(stepOf(failed, "settle")?.facts).toContainEqual({
+      label: "Moved",
+      value: "not proven: only the API says it failed",
+    });
+  });
+
+  it("counts only this payment's transfer in the token signed for", () => {
+    const base = scenarioRun("pay", "normal");
+    const paid = paidAmount(collectFacts(base));
+    const noisy = rewrite(base, {
+      map: (event) => {
+        if (event.kind !== "chain" || event.phase !== "tx") return event;
+        const own = event.view.transfers[0];
+        if (own === undefined) return event;
+        const fake = { ...own, contract: IDS.test6, amount: "99999999999", decimal: "9999.9999999" };
+        return {
+          ...event,
+          view: {
+            ...event.view,
+            uptoSettled: { amount: "77777777", maxAmount: null },
+            transfers: [fake, own],
+          },
+        };
+      },
+    });
+    expect(paidAmount(collectFacts(noisy))).toEqual(paid);
+    expect(JSON.stringify(stepOf(noisy, "submit"))).not.toContain("9999.9999999");
   });
 
   it("calls the replay check what it read, not a chain-wide count", () => {

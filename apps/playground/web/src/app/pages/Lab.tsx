@@ -83,6 +83,8 @@ export function LabPage(): ReactElement {
   const refusal = refusalFor(search.get("try"), config);
   // A link may name a URL to pay (`?url=`, also from the old Pay page): it fills the field, never runs.
   const linked = search.get("url");
+  // Kept for as long as the page lives: choosing a mode drops the query, not where the text came from.
+  const [fromLink] = useState(linked);
   const [urls, setUrls] = useState<Readonly<Record<"exact" | "upto", string>>>(() => ({
     exact: linked !== null && mode === "exact" ? linked : defaultTargetText("exact", config),
     upto: linked !== null && mode === "upto" ? linked : defaultTargetText("upto", config),
@@ -365,6 +367,16 @@ export function LabPage(): ReactElement {
           : !running && blocker !== null && blocker.code !== "playground_run_in_progress"
             ? { tone: "info", error: blocker }
             : null;
+  const hints = [
+    ...(fromLink !== null && mode !== "agent" && text === fromLink
+      ? ["This URL came from the link you opened. Check where it points before you pay it."]
+      : []),
+    ...(capCheck.valid && capCheck.clamped
+      ? [
+          `Above the ${config.caps.perCallCeiling} ${config.asset.symbol} ceiling: the cap used is ${capCheck.effective} ${config.asset.symbol}.`,
+        ]
+      : []),
+  ];
   const hint: { readonly invalid: boolean; readonly text: string } | null =
     refusal !== undefined || watching
       ? null
@@ -372,17 +384,9 @@ export function LabPage(): ReactElement {
         ? { invalid: true, text: capCheck.message }
         : mode !== "agent" && target === undefined
           ? { invalid: true, text: `Enter an http(s) URL, such as ${defaultTargetText(mode, config)}.` }
-          : capCheck.clamped
-            ? {
-                invalid: false,
-                text: `Above the ${config.caps.perCallCeiling} ${config.asset.symbol} ceiling: the cap used is ${capCheck.effective} ${config.asset.symbol}.`,
-              }
-            : linked !== null && mode !== "agent" && text === linked
-              ? {
-                  invalid: false,
-                  text: "This URL came from the link you opened. Check where it points before you pay it.",
-                }
-              : null;
+          : hints.length === 0
+            ? null
+            : { invalid: false, text: hints.join(" ") };
 
   return (
     <div className="lab">

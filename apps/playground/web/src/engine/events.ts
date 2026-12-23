@@ -269,6 +269,8 @@ export interface ListingView {
     readonly amount: string;
     readonly decimal: string | null;
     readonly symbol: string | null;
+    /** The token's contract: a symbol is the token's own word, and any token can call itself USDC. */
+    readonly contract: string;
   } | null;
   /** Whether this buyer can pay it now under its policy and transport. */
   readonly callable: boolean | null;

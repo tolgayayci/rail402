@@ -261,6 +261,32 @@ export class SharedGate {
   }
 }
 
+/** In-flight slots per string key (a destination host), of which each network may hold its fair share. */
+export class KeyedSharedGate {
+  private readonly all: Gate;
+  private readonly perNetwork: Gate;
+
+  constructor(limit: number, perClient: number) {
+    this.all = new Gate(limit);
+    // A share is never the whole key: one slot is always left for another network.
+    this.perNetwork = new Gate(Math.max(1, Math.min(limit - 1, fairShare(limit, perClient))));
+  }
+
+  enter(key: string, network: string): (() => void) | undefined {
+    const own = this.perNetwork.enter(`${key} ${network}`);
+    if (own === undefined) return undefined;
+    const all = this.all.enter(key);
+    if (all === undefined) {
+      own();
+      return undefined;
+    }
+    return () => {
+      all();
+      own();
+    };
+  }
+}
+
 /**
  * A client address without brackets, zone or port: `1.2.3.4:5678` and `[2001:db8::1]:443` (as some
  * proxies forward them) are the addresses they name. Undefined when it is not an IP address.

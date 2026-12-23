@@ -81,6 +81,32 @@ describe("Playground server", () => {
     });
   });
 
+  it("stays ready while visitors have used up the upstream budget", async () => {
+    let now = 1_000_000;
+    app = testApp(testConfig({ PROXY_PER_MINUTE: "1", PROXY_GLOBAL_PER_MINUTE: "1" }), {
+      fetch: facilitatorFetch().fetch,
+      now: () => now,
+    });
+    for (let round = 0; round < 3; round += 1) {
+      expect((await app.request("/ready")).status).toBe(200);
+      now += 61_000;
+      await app.request("/api/facilitator/supported", {
+        headers: { origin: "https://playground.example", "sec-fetch-site": "same-origin" },
+      });
+    }
+  });
+
+  it("labels an unusual method and strips many slashes quickly", async () => {
+    app = testApp(testConfig());
+    await app.request("/health", { method: "BREW" });
+    const started = performance.now();
+    await app.request(`/${"/".repeat(8_000)}x`);
+    expect(performance.now() - started).toBeLessThan(500);
+    const text = await (await app.request("/metrics")).text();
+    expect(text).toContain('method="other"');
+    expect(text).not.toContain("BREW");
+  });
+
   it("publishes its public configuration", async () => {
     app = testApp(testConfig());
     const response = await app.request("/api/config");

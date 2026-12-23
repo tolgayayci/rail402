@@ -12,6 +12,7 @@ import {
   DailyBudget,
   GLOBAL,
   Gate,
+  KeyedSharedGate,
   KeyedSharedRate,
   RateLimiter,
   SharedGate,
@@ -82,6 +83,9 @@ export const FORWARDED_BODY_TYPES = Object.freeze([
 function forwardableBody(contentType: string | undefined): boolean {
   if (contentType === undefined) return true;
   const type = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  // A seller would read another charset, and in it a payment, that `mcpPaymentOf` cannot see.
+  const charset = /;\s*charset\s*=\s*"?([^";\s]*)/i.exec(contentType)?.[1]?.toLowerCase();
+  if (charset !== undefined && !["utf-8", "utf8", "us-ascii"].includes(charset)) return false;
   return (FORWARDED_BODY_TYPES as readonly string[]).includes(type);
 }
 
@@ -148,7 +152,7 @@ export function createRelay(options: RelayOptions): Relay {
   );
   const inFlight = new Gate(limits.relayInFlightPerIp);
   const inFlightGlobal = new SharedGate(limits.relayInFlightGlobal, limits.relayInFlightPerIp);
-  const inFlightHost = new Gate(limits.relayInFlightPerHost);
+  const inFlightHost = new KeyedSharedGate(limits.relayInFlightPerHost, limits.relayInFlightPerIp);
   const streams = new Gate(limits.relayStreamsPerIp);
   const bytes = new DailyBudget(limits.relayBytesPerIpPerDay, now);
   const networkBytes = new DailyBudget(limits.relayBytesPerNetworkPerDay, now);
@@ -243,13 +247,13 @@ export function createRelay(options: RelayOptions): Relay {
     const releaseAll = () => {
       for (const release of releases.splice(0)) release();
     };
-    for (const [gate, key, what] of [
-      [inFlight, client, "relay_in_flight"],
-      [inFlightGlobal, network, "relay_in_flight_global"],
-      [inFlightHost, verdict.host, "relay_in_flight_host"],
-      ...(isStream ? ([[streams, client, "relay_streams"]] as const) : []),
+    for (const [enter, what] of [
+      [() => inFlight.enter(client), "relay_in_flight"],
+      [() => inFlightGlobal.enter(network), "relay_in_flight_global"],
+      [() => inFlightHost.enter(verdict.host, network), "relay_in_flight_host"],
+      ...(isStream ? ([[() => streams.enter(client), "relay_streams"]] as const) : []),
     ] as const) {
-      const release = gate.enter(key);
+      const release = enter();
       if (release === undefined) {
         releaseAll();
         metrics.rateLimited.inc({ limit: what });
@@ -277,7 +281,7 @@ export function createRelay(options: RelayOptions): Relay {
       }
       if (read.body !== undefined && !forwardableBody(request.headers["content-type"])) {
         return fail(c, "playground_request_invalid", isPaid, {
-          reason: `The relay forwards a body only as ${FORWARDED_BODY_TYPES.join(", ")}.`,
+          reason: `The relay forwards a body only as ${FORWARDED_BODY_TYPES.join(", ")}, in UTF-8.`,
         });
       }
       // An MCP tool call carries its payment in the JSON-RPC body: it is a paid request too.

@@ -12,7 +12,10 @@ import {
   resultHeadline,
 } from "../../src/projection/listings.ts";
 import { ALL_LISTINGS, LISTINGS } from "../fixtures/bazaar.ts";
-import { field } from "../fixtures/views.ts";
+import { IDS } from "../fixtures/ids.ts";
+import { field, listing } from "../fixtures/views.ts";
+
+const USDC = { symbol: "USDC", contract: IDS.usdc };
 
 describe("bazaar listings", () => {
   it("counts each filter over the listings it is given", () => {
@@ -28,12 +31,26 @@ describe("bazaar listings", () => {
   });
 
   it("says a price in words and compares it with the cap", () => {
-    const upto = listingPrice(LISTINGS.history, "USDC");
+    const upto = listingPrice(LISTINGS.history, USDC);
     expect(priceWords(upto)).toBe("up to 0.01 USDC per call");
-    expect(priceWords(listingPrice(LISTINGS.weather, "USDC"))).toBe("0.001 USDC per call");
+    expect(priceWords(listingPrice(LISTINGS.weather, USDC))).toBe("0.001 USDC per call");
     expect(priceAboveCap(upto, "0.005", 7)).toBe(true);
     expect(priceAboveCap(upto, "0.01", 7)).toBe(false);
     expect(priceAboveCap(null, "0.01", 7)).toBe(false);
+  });
+
+  it("names a token that only calls itself USDC by its contract", () => {
+    const price = listingPrice(
+      listing({
+        id: "lst_lookalike",
+        resource: "https://seller.example/weather",
+        price: { scheme: "exact", amount: "10000", decimal: "0.001", symbol: "USDC", contract: IDS.test6 },
+      }),
+      USDC,
+    );
+    expect(price?.symbol).toMatch(/^USDC C.+/);
+    expect(price?.symbol).not.toBe("USDC");
+    expect(price?.decimal).toBeNull();
   });
 
   it("types the form's values as the schema declares, leaving out empty optional fields", () => {

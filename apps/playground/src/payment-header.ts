@@ -59,15 +59,17 @@ const MCP_BODY_MAX_BYTES = 65_536;
  * Whether a request body is a JSON-RPC message carrying an MCP payment in `params._meta["x402/payment"]`
  * (a batch counts when any message does): `none` when it carries none or is no JSON-RPC body, `payment`
  * when the payment has the shape of an x402 payment payload, `invalid` when the key holds anything
- * else. A tool call paid this way is a paid request, the same as one with a payment header.
+ * else, or a body that names the key does not parse. A tool call paid this way is a paid request, the
+ * same as one with a payment header. Bytes that are not UTF-8 are replaced, as a seller's parser does.
  */
 export function mcpPaymentOf(body: Uint8Array | undefined): "none" | "payment" | "invalid" {
   if (body === undefined || body.byteLength > MCP_BODY_MAX_BYTES) return "none";
+  const text = new TextDecoder("utf-8").decode(body);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body));
+    parsed = JSON.parse(text);
   } catch {
-    return "none";
+    return text.includes(MCP_PAYMENT_META_KEY) ? "invalid" : "none";
   }
   let found: "none" | "payment" | "invalid" = "none";
   for (const message of Array.isArray(parsed) ? parsed : [parsed]) {

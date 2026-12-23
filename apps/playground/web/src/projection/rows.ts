@@ -27,6 +27,7 @@ import {
   ended,
   httpExchanges,
   paidAmount,
+  paymentTransfers,
   paysMcpTool,
   requiredOf,
   sdkEvents,
@@ -624,6 +625,13 @@ class RowBuilder {
         });
       }
     }
+    if (success === false && !this.overCap(requested) && paid?.proven !== true) {
+      fields.push({
+        key: "outcome",
+        value: "not proven: only the seller says it failed",
+        source: "seller",
+      });
+    }
     const amountText = provenText ?? (reportedText === undefined ? undefined : `${reportedText} (reported)`);
     const traced = trace?.settle !== undefined || trace?.verify !== undefined;
     return {
@@ -659,7 +667,9 @@ class RowBuilder {
     const traced = response.trace?.settle;
     const settle = settleOf(exchange);
     const failed = traced?.success === false || settle?.success === false;
-    if (!failed) return undefined;
+    // Only a request above the signed cap is known to move nothing: any other failure is the seller's
+    // word, which the settle row shows.
+    if (!failed || !this.overCap(traced?.requested ?? settle?.amount ?? undefined)) return undefined;
     const code = traced?.code ?? settle?.errorReason ?? "settlement_failed";
     const reason = traced?.reason ?? settle?.errorMessage ?? undefined;
     const fields: RowField[] = [{ key: "code", value: code, source: "seller" }];
@@ -673,12 +683,15 @@ class RowBuilder {
     }
     const max = this.uptoMax();
     if (max !== undefined) fields.push({ key: "your cap", value: max, source: "you" });
+    const { before, after } = this.facts.payerBalance ?? { before: null, after: null };
     fields.push({
       key: "moved",
       value:
-        this.facts.txs.length === 0
-          ? "nothing: no transaction"
-          : `${String(this.facts.txs.length)} transaction(s)`,
+        before === null || after === null
+          ? "not proven: your balance could not be read"
+          : before === after
+            ? "nothing: your balance did not change"
+            : `your balance went from ${before} to ${after}`,
       source: "chain",
     });
     return {
@@ -700,7 +713,8 @@ class RowBuilder {
     if (tx === undefined) return undefined;
     const upto = tx.x402Shape === "upto";
     const fields = this.txFields(tx);
-    const moved = tx.transfers[0];
+    const auth = this.facts.auth;
+    const moved = auth === undefined ? undefined : paymentTransfers(tx, auth)[0];
     if (proven === undefined) {
       // The seller reported a transaction the chain does not show settling this payment.
       fields.unshift({

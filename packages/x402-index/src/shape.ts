@@ -36,8 +36,8 @@ export interface Shape {
 
 /**
  * `exact` is one token transfer authorized by its payer alone; `upto` is one `settle` call authorized by
- * the payer (with its one approval) and by the settlement authority as the operation's source. An `exact`
- * check says the payer authorized the transfer only when `proven` says the chain proves it.
+ * the payer (with its one approval) and by the settlement authority as the operation's source. An A check
+ * says the payer authorized the payment only when `proven` says the chain proves it.
  */
 export function x402Shape(input: ShapeInput): Shape {
   const { operations, authorizations, invocations, otherCredentials, transfers, status } = input;
@@ -58,7 +58,11 @@ export function x402Shape(input: ShapeInput): Shape {
     if (authorization === undefined || moreAuthorizations.length > 0) {
       checks.push("expected exactly one payer authorization");
     } else {
-      checks.push(`authorized by ${authorization.address} for its terms`);
+      checks.push(
+        authorization.proven === true
+          ? `authorized by ${authorization.address} for its terms`
+          : `an authorization entry for ${authorization.address} for its terms, not proven by the chain`,
+      );
       checks.push(
         authorization.subInvocations === 1 ? "one approval under the terms" : "unexpected sub-invocations",
       );

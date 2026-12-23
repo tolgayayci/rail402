@@ -17,12 +17,19 @@ export const SEARCH_PAGES_MAX = 4;
 /** Quiet time after typing before the search runs. */
 export const SEARCH_DEBOUNCE_MS = 300;
 
-/** Every listing, page after page, in the Bazaar's order. */
-export async function readAllListings(engine: Engine): Promise<readonly ListingView[]> {
+/**
+ * Every listing, page after page, in the Bazaar's order. `onPage` gets what was read so far after each
+ * page, so a page that fails later does not take the others away.
+ */
+export async function readAllListings(
+  engine: Engine,
+  onPage?: (items: readonly ListingView[]) => void,
+): Promise<readonly ListingView[]> {
   const items: ListingView[] = [];
   for (let page = 0; page < LIST_PAGES_MAX; page += 1) {
     const read = await engine.list({ limit: LIST_PAGE, offset: items.length });
     items.push(...read.items);
+    onPage?.([...items]);
     if (read.items.length === 0 || items.length >= read.total) break;
   }
   return items;
@@ -72,7 +79,10 @@ export function useAllListings(engine: Engine): Loaded<readonly ListingView[]> {
     let live = true;
     setBusy(true);
     setError(null);
-    readAllListings(engine)
+    // The first read shows its pages as they come; a reload keeps the old list until it is whole.
+    readAllListings(engine, (items) => {
+      if (live) setData((current) => (current === null || current.length < items.length ? items : current));
+    })
       .then(
         (items) => {
           if (live) setData(items);

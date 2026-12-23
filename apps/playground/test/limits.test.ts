@@ -3,6 +3,7 @@ import {
   DailyBudget,
   Gate,
   RateLimiter,
+  KeyedSharedGate,
   KeyedSharedRate,
   SharedGate,
   SharedRate,
@@ -105,6 +106,19 @@ describe("fair shares", () => {
     held[0]?.();
     expect(gate.inFlight()).toBe(2);
     expect(gate.enter("a")).toBeDefined();
+  });
+
+  it("leaves a slot of a destination for another network", () => {
+    const gate = new KeyedSharedGate(4, 8);
+    const held = [gate.enter("host", "a"), gate.enter("host", "a"), gate.enter("host", "a")];
+    expect(held.every((release) => release !== undefined)).toBe(true);
+    expect(gate.enter("host", "a")).toBeUndefined();
+    expect(gate.enter("host", "b")).toBeDefined();
+    expect(gate.enter("host", "c")).toBeUndefined();
+    expect(gate.enter("other", "a")).toBeDefined();
+    held[0]?.();
+    held[0]?.();
+    expect(gate.enter("host", "a")).toBeDefined();
   });
 });
 

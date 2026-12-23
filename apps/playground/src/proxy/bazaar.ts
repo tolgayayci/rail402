@@ -13,8 +13,8 @@ export const BAZAAR_PROXY_PREFIX = "/api/bazaar";
 /** How long answers are reused: search results 5 s, listings, versions and lists 2 s. */
 export const BAZAAR_CACHE_MS = Object.freeze({ search: 5_000, listing: 2_000 });
 
-/** Largest Bazaar answer passed through. */
-export const BAZAAR_MAX_BYTES = 2 * 1_048_576;
+/** Largest Bazaar answer passed through: above the largest page the Bazaar sends (3.5 MiB). */
+export const BAZAAR_MAX_BYTES = 4 * 1_048_576;
 export const PROXY_TIMEOUT_MS = 10_000;
 /** Longest query string passed through; Rail402 validates its content. */
 const MAX_QUERY_BYTES = 4_096;

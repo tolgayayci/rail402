@@ -302,7 +302,13 @@ describe("bazaar views", () => {
         state: "published",
         version: 2,
         settlements: 3,
-        price: { scheme: "exact", amount: "5000000", decimal: "0.5", symbol: "USDC" },
+        price: {
+          scheme: "exact",
+          amount: "5000000",
+          decimal: "0.5",
+          symbol: "USDC",
+          contract: USDC_CONTRACT,
+        },
         input: {
           fields: [
             {

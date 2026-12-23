@@ -249,7 +249,7 @@ export function BazaarPage(): ReactElement {
                     key={item.id}
                     listing={item}
                     index={index}
-                    symbol={config.asset.symbol}
+                    asset={config.asset}
                     selected={item.id === selected?.id}
                     onChoose={choose}
                   />
@@ -342,18 +342,18 @@ function PagerButton({
 function ListingRow({
   listing,
   index,
-  symbol,
+  asset,
   selected,
   onChoose,
 }: {
   readonly listing: ListingView;
   readonly index: number;
-  readonly symbol: string;
+  readonly asset: { readonly symbol: string; readonly contract: string };
   readonly selected: boolean;
   readonly onChoose: (listing: ListingView, tryIt: boolean) => void;
 }): ReactElement {
   const scheme = schemeOf(listing);
-  const price = listingPrice(listing, symbol);
+  const price = listingPrice(listing, asset);
   const title = listingTitle(listing);
   return (
     <li

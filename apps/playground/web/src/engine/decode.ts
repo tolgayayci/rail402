@@ -421,6 +421,7 @@ export function listingView(
             amount: price.atomic,
             decimal: price.amount,
             symbol: price.asset === price.assetContract ? null : price.asset,
+            contract: price.assetContract,
           },
     callable: hit.callable && hit.withinPolicy,
     notPayable: facts.judge === undefined ? null : listingVerdict(hit, facts.judge),
@@ -430,6 +431,8 @@ export function listingView(
 }
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
+/** Names every object already answers to (`constructor`, `__proto__`): a form value cannot be kept there. */
+const inherited = (name: string): boolean => name in Object.prototype;
 /** Most fields a listing's call form shows. */
 const MAX_FIELDS = 16;
 /** Most allowed values a field lists. */
@@ -445,7 +448,13 @@ function listingInput(hit: SearchHit, pathExample: unknown): NonNullable<Listing
   const fields: ListingField[] = [];
   const seen = new Set<string>();
   const add = (field: ListingField): void => {
-    if (fields.length >= MAX_FIELDS || seen.has(field.name) || !NAME.test(field.name)) return;
+    if (
+      fields.length >= MAX_FIELDS ||
+      seen.has(field.name) ||
+      !NAME.test(field.name) ||
+      inherited(field.name)
+    )
+      return;
     seen.add(field.name);
     fields.push(field);
   };
@@ -561,7 +570,7 @@ export function listingVerdict(
   if (known === undefined) {
     return {
       code: "payment_asset_not_permitted",
-      reason: `It is priced in ${untrustedReason(price.asset, 64)}, which your policy does not list.`,
+      reason: `It is priced in ${tokenName(price)}, which your policy does not list.`,
     };
   }
   if (
@@ -590,6 +599,14 @@ export function listingVerdict(
     };
   }
   return { code: "payment_no_acceptable_option", reason: "None of its prices is within your policy." };
+}
+
+/** A token outside the policy: its own symbol always with its contract, which tells look-alikes apart. */
+function tokenName(price: { readonly asset: string; readonly assetContract: string }): string {
+  const contract = untrustedReason(price.assetContract, 64);
+  return price.asset === price.assetContract
+    ? contract
+    : `${untrustedReason(price.asset, 32)} (contract ${contract})`;
 }
 
 /** One entry of a listing's version history. */

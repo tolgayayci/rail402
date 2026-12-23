@@ -61,7 +61,7 @@ export function listing(overrides: Partial<ListingView> & Pick<ListingView, "id"
     state: "published",
     version: 3,
     settlements: 42,
-    price: { scheme: "exact", amount: "10000", decimal: "0.001", symbol: "USDC" },
+    price: { scheme: "exact", amount: "10000", decimal: "0.001", symbol: "USDC", contract: IDS.usdc },
     callable: true,
     rank: null,
     ...overrides,

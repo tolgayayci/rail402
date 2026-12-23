@@ -59,5 +59,10 @@ describe("payment header", () => {
     expect(mcpPaymentOf(bytes([call(undefined), call({ "x402/payment": upto })]))).toBe("payment");
     expect(mcpPaymentOf(bytes(call({ "x402/payment": "junk" })))).toBe("invalid");
     expect(mcpPaymentOf(bytes(call({ "x402/payment": { x402Version: 2 } })))).toBe("invalid");
+    // A stray byte that is not UTF-8 hides nothing: the seller's parser replaces it too.
+    const stray = bytes({ ...call({ "x402/payment": exact }), note: "~" });
+    stray[stray.lastIndexOf(0x7e)] = 0xff;
+    expect(mcpPaymentOf(stray)).toBe("payment");
+    expect(mcpPaymentOf(new TextEncoder().encode('{"_meta":{"x402/payment":'))).toBe("invalid");
   });
 });

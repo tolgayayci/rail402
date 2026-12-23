@@ -1,6 +1,8 @@
+import type { Server } from "node:http";
 import { createRequire } from "node:module";
 import { serve } from "@hono/node-server";
 import { REQUEST_TIMEOUTS, createApp } from "./app.ts";
+import { limitDelivery } from "./delivery.ts";
 import { ConfigError, loadConfig } from "./config.ts";
 import { createLogger } from "./log.ts";
 
@@ -37,6 +39,7 @@ const server = serve(
     );
   },
 );
+limitDelivery(server as Server);
 
 let stopping = false;
 const stop = (signal: string) => {

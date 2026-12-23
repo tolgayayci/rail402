@@ -277,22 +277,15 @@ export interface PaidAmount {
 }
 
 /**
- * The amount this run paid: what the proving transaction moved to the recipient (an upto settlement's
- * own event, else its transfers), or the SDK receipt's amount when it verified it on chain. Otherwise
+ * The amount this run paid: what the proving transaction moved from the payer to the recipient in the
+ * token signed for (a transaction can carry other transfers, and any contract can emit one), or the SDK receipt's amount when it verified it on chain. Otherwise
  * the amount the seller reported (the first `settled` event), which is a claim, not proof.
  */
 export function paidAmount(facts: RunFacts): PaidAmount | undefined {
   const tx = settlementTx(facts);
   const auth = facts.auth;
   if (tx !== undefined && auth !== undefined) {
-    if (tx.uptoSettled !== null && /^\d+$/.test(tx.uptoSettled.amount)) {
-      return { atomic: tx.uptoSettled.amount, proven: true };
-    }
-    const to = auth.scheme === "exact" ? auth.transfer.to : auth.terms.recipient;
-    const from = auth.scheme === "exact" ? auth.transfer.from : auth.address;
-    const moved = tx.transfers
-      .filter((transfer) => transfer.from === from && transfer.to === to && /^\d+$/.test(transfer.amount))
-      .reduce((sum, transfer) => sum + BigInt(transfer.amount), 0n);
+    const moved = paymentTransfers(tx, auth).reduce((sum, transfer) => sum + BigInt(transfer.amount), 0n);
     return { atomic: moved.toString(), proven: true };
   }
   const receipt = facts.delivery?.receipt;
@@ -343,6 +336,21 @@ export function flowKindOf(facts: RunFacts): FlowKind {
   return { mcp, scheme };
 }
 
+/** The transfers of a transaction that moved the token an authorization names, from its payer to its payee. */
+export function paymentTransfers(tx: TxView, auth: AuthorizationView): TxView["transfers"] {
+  const [from, to, contract] =
+    auth.scheme === "exact"
+      ? [auth.transfer.from, auth.transfer.to, auth.transfer.contract]
+      : [auth.address, auth.terms.recipient, auth.terms.token];
+  return tx.transfers.filter(
+    (transfer) =>
+      transfer.from === from &&
+      transfer.to === to &&
+      transfer.contract === contract &&
+      /^\d+$/.test(transfer.amount),
+  );
+}
+
 /** Whether a transaction is the settlement of an authorization (see settlementTx). */
 export function provesAuthorization(tx: TxView, auth: AuthorizationView): boolean {
   if (tx.status !== "SUCCESS" || !tx.nonces.includes(auth.nonce)) return false;
@@ -356,28 +364,24 @@ export function provesAuthorization(tx: TxView, auth: AuthorizationView): boolea
         transfer.contract === contract,
     );
   }
-  const { recipient, token, maxAmount } = auth.terms;
+  const { maxAmount } = auth.terms;
   if (!/^\d+$/.test(maxAmount)) return false;
-  const moved = tx.transfers.filter(
-    (transfer) =>
-      transfer.from === auth.address &&
-      transfer.to === recipient &&
-      transfer.contract === token &&
-      /^\d+$/.test(transfer.amount),
-  );
+  const moved = paymentTransfers(tx, auth);
   const total = moved.reduce((sum, transfer) => sum + BigInt(transfer.amount), 0n);
   // A zero settlement moves nothing; it still consumed the nonce.
   return total <= BigInt(maxAmount) && (moved.length > 0 || tx.uptoSettled?.amount === "0");
 }
 
 /**
- * Whether the run shows Rail402 as the seller's facilitator: the option paid names a settler, or the
- * settlement's fee was paid by an account, that Rail402's /supported advertises.
+ * Whether the run shows Rail402 as the seller's facilitator: the settlement's fee was paid by an account
+ * that Rail402's /supported advertises or, before the chain says who paid it, the upto option names such
+ * a settler. What the seller names never stands against what the chain shows.
  */
 export function facilitatorShown(facts: RunFacts): boolean {
-  if (settlementTx(facts)?.feeSourceAdvertised === true) return true;
+  const advertised = settlementTx(facts)?.feeSourceAdvertised ?? null;
+  if (advertised !== null) return advertised;
   const { probe } = httpExchanges(facts);
   const options = requiredOf(probe)?.options ?? [];
   const option = options.find((item) => item.verdict?.acceptable === true) ?? options[0];
-  return option?.facilitatorAddressAdvertised === true;
+  return option?.scheme === "upto" && option.facilitatorAddressAdvertised === true;
 }

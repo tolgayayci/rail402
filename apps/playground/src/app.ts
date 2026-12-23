@@ -85,6 +85,23 @@ export function routeOf(path: string): string {
   return "unmatched";
 }
 
+/** How long one rendering of `/metrics` is reused. */
+const METRICS_CACHE_MS = 2_000;
+
+const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
+
+/** The method as a metric label: a client can send any word, so uncommon ones share one value. */
+function methodLabel(method: string): string {
+  return METHODS.has(method) ? method : "other";
+}
+
+/** `path` without the slashes it ends with, in one pass from its end. */
+function withoutTrailingSlashes(path: string): string {
+  let end = path.length;
+  while (end > 1 && path.charCodeAt(end - 1) === 47) end--;
+  return path.slice(0, end);
+}
+
 /**
  * How long a client may take to send a request: its headers, then all of it. A relayed body is at
  * most 64 KiB, so a slower upload is an attempt to hold a relay slot, not a visitor. Responses, which
@@ -131,10 +148,12 @@ export function createApp(options: AppOptions): PlaygroundApp {
   });
   const proxyPerClient = new RateLimiter(config.limits.proxyPerMinute, config.limits.proxyPerMinute, now);
   const proxyUpstream = new SharedRate(config.limits.proxyGlobalPerMinute, config.limits.proxyPerMinute, now);
+  // Readiness has a small budget of its own, so no visitor can keep it from asking.
+  const readinessRate = new RateLimiter(12, 12, now);
   const fetchOption = options.fetch === undefined ? {} : { fetch: options.fetch };
   const supported = new FacilitatorSupported({
     config,
-    admit: () => proxyUpstream.take(READINESS) === 0,
+    admit: () => readinessRate.take(READINESS) === 0,
     ...fetchOption,
     now,
   });
@@ -156,7 +175,10 @@ export function createApp(options: AppOptions): PlaygroundApp {
         written = true;
         const ms = Math.round(performance.now() - started);
         const status = c.res.status;
-        metrics.requestDuration.observe({ method: c.req.method, route, status: String(status) }, ms / 1_000);
+        metrics.requestDuration.observe(
+          { method: methodLabel(c.req.method), route, status: String(status) },
+          ms / 1_000,
+        );
         log.info(
           {
             reqId: requestId,
@@ -211,6 +233,14 @@ export function createApp(options: AppOptions): PlaygroundApp {
     );
   });
 
+  // One render serves every scrape for a moment: rendering the registry is work anyone can ask for.
+  let rendered: { readonly text: Promise<string>; readonly until: number } | undefined;
+  const exposition = (): Promise<string> => {
+    if (rendered === undefined || rendered.until <= now()) {
+      rendered = { text: metrics.registry.metrics(), until: now() + METRICS_CACHE_MS };
+    }
+    return rendered.text;
+  };
   app.get("/metrics", async (c) => {
     const token = config.metricsTokenSha256;
     if (token !== undefined && !bearerMatches(c.req.header("authorization"), token)) {
@@ -219,7 +249,7 @@ export function createApp(options: AppOptions): PlaygroundApp {
     }
     c.header("content-type", metrics.registry.contentType);
     c.header("cache-control", "no-store");
-    return c.body(await metrics.registry.metrics());
+    return c.body(await exposition());
   });
 
   app.get(CONFIG_PATH, (c) => {
@@ -271,7 +301,7 @@ export function createApp(options: AppOptions): PlaygroundApp {
   // The built page: exact files, and index.html for the page's routes. A moved page redirects to
   // its new home on this origin, with the same query.
   app.on(["GET", "HEAD"], "*", async (c, next) => {
-    const path = c.req.path.length > 1 ? c.req.path.replace(/\/+$/, "") : c.req.path;
+    const path = withoutTrailingSlashes(c.req.path);
     const moved = Object.hasOwn(MOVED_ROUTES, path) ? MOVED_ROUTES[path] : undefined;
     if (moved !== undefined) return c.redirect(`${moved}${new URL(c.req.url).search}`, 301);
     const file = site.lookup(path);

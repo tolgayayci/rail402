@@ -48,7 +48,7 @@ export function AgentsPage(): ReactElement {
   const listings = useAllListings(engine);
 
   const tried = (listings.data ?? [])
-    .map((listing) => ({ listing, price: listingPrice(listing, symbol) }))
+    .map((listing) => ({ listing, price: listingPrice(listing, config.asset) }))
     .filter((item) => item.price !== null)
     .slice(0, SHOWN_LISTINGS);
 
