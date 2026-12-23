@@ -62,6 +62,8 @@ export interface CliContext {
   readonly network: StellarNetwork;
   readonly json: boolean;
   readonly verbose: boolean;
+  /** Whether `--session` named the budget session, instead of the configuration. */
+  readonly namedSession: boolean;
   /** The facilitator whose signers attribute inspected transactions and that `seller check` asks. */
   readonly facilitatorUrl: string | undefined;
   /** Testnet only. */
@@ -133,7 +135,8 @@ export function resolveContext(parsed: ParsedCommand, env: Env): CliContext {
   else if (file["keyFile"] !== undefined) keySource = "config";
   else if (existsSync(defaultKeyFile)) {
     keySource = "default";
-    agent = { ...agent, key: { secretFile: defaultKeyFile } };
+    // Resolved again with the key named, so every check that depends on a key sees it.
+    agent = resolveAgentConfig(merged, { ...flags, keyFile: defaultKeyFile });
   } else keySource = "none";
 
   const facilitatorUrl = endpoint(
@@ -158,6 +161,7 @@ export function resolveContext(parsed: ParsedCommand, env: Env): CliContext {
     keysDirectory: directory,
     defaultKeyFile,
     keySource,
+    namedSession: stringFlag(parsed.flags, "session") !== undefined,
   };
 }
 

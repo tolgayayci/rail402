@@ -3122,7 +3122,7 @@
       "fix": {
         "commit": "b08b49f4a527c411a671fc666c26a0538d1586d9",
         "tests": [
-          "packages/cli/test/basics.test.ts::says whether running the command again, with a new payment, can succeed"
+          "packages/cli/test/basics.test.ts::never invites a new payment after a refusal, whatever code the seller passed on"
         ]
       },
       "acceptance": null,
@@ -3193,7 +3193,7 @@
       "fix": {
         "commit": "ebeea7a92a115a58041ef9cdd612ab6f5a9d6b87",
         "tests": [
-          "packages/cli/test/basics.test.ts::says whether running the command again, with a new payment, can succeed"
+          "packages/cli/test/basics.test.ts::never invites a new payment after a refusal, whatever code the seller passed on"
         ]
       },
       "acceptance": null,
@@ -3231,15 +3231,13 @@
       "review": "REV-2026-10-recovery-drills",
       "status": "fixed",
       "threats": ["M4"],
-      "description": "Only the CLI read the facilitator's code a seller passed on with a refused payment. The SDK's PaymentError kept retryable false and paid: not_settled for every payment_rejected, so an SDK caller saw settlement_pending as nothing paid, and the rail402-mcp tool error took retryable from the code set instead of the error, so an agent never saw a busy channel as retryable. The CLI also called a seller-relayed transaction_submission_failed retryable with nothing moved, although upstream facilitators send that code for a DUPLICATE submission whose bytes can still land. One table in the SDK (refusalOutcomes) now sets retryable and paid on the PaymentError itself, and rail402-mcp and the CLI report the error's values: settlement_pending, settlement_in_progress, idempotency_conflict, transaction_submission_failed, settle_exact_stellar_transaction_failed and settle_upto_stellar_settled_elsewhere report paid: unknown and are not retryable, and the seller's code never makes a refusal more retryable than the facilitator's table. rail402-mcp's JSON-RPC errors now carry retryable and paid: none as well.",
+      "description": "Only the CLI read the facilitator's code a seller passed on with a refused payment. The SDK's PaymentError kept retryable false and paid: not_settled for every payment_rejected, so an SDK caller saw settlement_pending as nothing paid, and the rail402-mcp tool error took retryable from the code set instead of the error, so an agent never saw a busy channel as retryable. The CLI also called a seller-relayed transaction_submission_failed retryable with nothing moved, although upstream facilitators send that code for a DUPLICATE submission whose bytes can still land. One table in the SDK (refusalOutcomes) now sets retryable and paid on the PaymentError itself, and rail402-mcp and the CLI report the error's values: settlement_pending, settlement_in_progress, idempotency_conflict, transaction_submission_failed, settle_exact_stellar_transaction_failed and settle_upto_stellar_settled_elsewhere report paid: unknown and are not retryable, and the seller's code never makes a refusal more retryable than the facilitator's table. rail402-mcp's JSON-RPC errors now carry retryable and paid: none as well. The table was later removed: every refused payment is now paid: unknown and not retryable, whatever code the seller passed on.",
       "fix": {
         "commit": "b08b49f4a527c411a671fc666c26a0538d1586d9",
         "tests": [
-          "packages/sdk/test/refusal.test.ts::applies the table to every code it holds, and never invites a second payment",
-          "packages/sdk/test/refusal.test.ts::never reads the seller's code as more retryable than the facilitator's table",
-          "packages/mcp/test/errors.test.ts::follows the SDK's table for every facilitator code",
+          "packages/mcp/test/errors.test.ts::carries the SDK error's retryable and paid",
           "packages/cli/test/basics.test.ts::never tells a seller-relayed submission failure that nothing moved",
-          "tools/conformance/test/retry-agreement.test.ts::agrees on a refused payment for every registered code, and none"
+          "tools/conformance/test/retry-agreement.test.ts::reports a refused payment as unknown and never retryable, for every registered code and none"
         ]
       },
       "acceptance": null,

@@ -1,6 +1,7 @@
 import {
   DEFAULT_SESSION,
   PUBNET,
+  paymentError,
   toDecimal,
   windowSpecFor,
   type BudgetWindow,
@@ -96,6 +97,21 @@ async function start(input: CommandInput, { buyer, ledger }: OpenedBuyer): Promi
     throw usage(
       `The session "${name}" is open until ${new Date(open.expiresAt).toISOString()}; add --force to end it and start a new one.`,
     );
+  }
+  if (
+    buyer.network === PUBNET &&
+    ledger.listWindows(buyer.network, payer).some((window) => ledger.usage(window.id).assets.size > 0)
+  ) {
+    // A new session is a new budget: only a person at the terminal raises what an agent may spend.
+    const answer = await input.deps.ask(
+      `Start the session "${name}" on pubnet with a new budget (real funds)? Earlier payments no longer count toward it. [y/N] `,
+    );
+    if (answer !== true) {
+      throw paymentError("payment_confirmation_unavailable", {
+        reason:
+          "Starting a pubnet session with a new budget after earlier payments is confirmed on a terminal; nothing was changed.",
+      });
+    }
   }
   const spec = windowSpecFor(buyer.policy, payer, {
     name,

@@ -168,7 +168,8 @@ export function createTools(options: ToolsOptions): Tools {
       const payOptions: PayOptions = {
         maxAmount: {
           amount: input.spendingCap.amount,
-          ...(input.spendingCap.asset === undefined ? {} : { asset: input.spendingCap.asset }),
+          // As the schema says, whatever the policy's first asset is.
+          asset: input.spendingCap.asset ?? "USDC",
         },
         ...(input.scheme === undefined ? {} : { scheme: input.scheme }),
         ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),

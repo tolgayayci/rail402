@@ -116,6 +116,54 @@ describe("HTTP transport", () => {
     expect(chunked.status).toBe(413);
   });
 
+  it("answers a refused request without waiting for its body", async () => {
+    // Announces a body and never sends it.
+    const answer = await new Promise<{ status: number; connection: string | undefined }>(
+      (resolve, reject) => {
+        const outgoing = httpRequest(
+          {
+            host: "127.0.0.1",
+            port: running.port,
+            method: "POST",
+            path: "/mcp",
+            headers: { "content-type": "application/json", "content-length": "1000" },
+          },
+          (response) => {
+            response.resume();
+            resolve({ status: response.statusCode ?? 0, connection: response.headers.connection });
+            outgoing.destroy();
+          },
+        );
+        outgoing.on("error", reject);
+        outgoing.flushHeaders();
+      },
+    );
+    expect(answer).toEqual({ status: 401, connection: "close" });
+  });
+
+  it("refuses a chunked body over 1 MiB with 413", async () => {
+    const response = await new Promise<number>((resolve, reject) => {
+      const outgoing = httpRequest(
+        {
+          host: "127.0.0.1",
+          port: running.port,
+          method: "POST",
+          path: "/mcp",
+          headers: { "content-type": "application/json", authorization, "transfer-encoding": "chunked" },
+        },
+        (incoming) => {
+          incoming.resume();
+          resolve(incoming.statusCode ?? 0);
+        },
+      );
+      outgoing.on("error", (error: NodeJS.ErrnoException) => {
+        if (error.code !== "ECONNRESET" && error.code !== "EPIPE") reject(error);
+      });
+      outgoing.end(Buffer.alloc(1_048_577, 32));
+    });
+    expect(response).toBe(413);
+  });
+
   it("answers 404 off the MCP path", async () => {
     expect((await send(running.port, { path: "/", headers: { authorization } })).status).toBe(404);
   });

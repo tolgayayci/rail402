@@ -44,7 +44,7 @@ describe("codes", () => {
       const paid = defaultPaid[code as keyof typeof agentCodes];
       if (spec.retryable && code !== "payment_in_progress") expect(paid, code).toBe("none");
     }
-    expect(defaultPaid.payment_rejected).toBe("not_settled");
+    expect(defaultPaid.payment_rejected).toBe("unknown");
     expect(defaultPaid.payment_resource_failed).toBe("settled");
     expect(defaultPaid.payment_settlement_unconfirmed).toBe("unknown");
     expect(defaultPaid.payment_in_progress).toBe("unknown");

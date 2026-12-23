@@ -103,6 +103,7 @@ export async function startHttpTransport(
   });
   server.headersTimeout = 10_000;
   server.requestTimeout = 300_000;
+  server.maxConnections = 128;
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(options.port, options.host, () => {
@@ -127,7 +128,10 @@ export async function startHttpTransport(
   };
 }
 
-/** Bridges one node:http exchange to the fetch-style handler, reading at most `maxBodyBytes`. */
+/**
+ * Bridges one node:http exchange to the fetch-style handler. The body is read only when the handler reads
+ * it, after its checks of the headers, and at most `maxBodyBytes` of it.
+ */
 export async function bridgeRequest(
   incoming: IncomingMessage,
   outgoing: ServerResponse,
@@ -139,22 +143,29 @@ export async function bridgeRequest(
     aborted.abort();
   });
   const method = incoming.method ?? "GET";
-  let body: Buffer | undefined;
+  let tooLarge = false;
+  let body: ReadableStream<Uint8Array> | undefined;
   if (method !== "GET" && method !== "HEAD") {
-    const chunks: Buffer[] = [];
+    const chunks = incoming[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
     let size = 0;
-    for await (const chunk of incoming) {
-      size += (chunk as Buffer).byteLength;
-      if (size > maxBodyBytes) {
-        outgoing
-          .writeHead(413, { "content-type": "text/plain", connection: "close" })
-          .end("Request body too large.");
-        incoming.destroy();
-        return;
-      }
-      chunks.push(chunk as Buffer);
-    }
-    body = Buffer.concat(chunks);
+    body = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          const next = await chunks.next();
+          if (next.done === true) {
+            controller.close();
+            return;
+          }
+          size += next.value.byteLength;
+          if (size > maxBodyBytes) {
+            tooLarge = true;
+            throw new RangeError("request body too large");
+          }
+          controller.enqueue(new Uint8Array(next.value));
+        },
+      },
+      { highWaterMark: 0 },
+    );
   }
   const headers = new Headers();
   for (const [name, value] of Object.entries(incoming.headers)) {
@@ -164,14 +175,29 @@ export async function bridgeRequest(
   const request = new Request(`http://${incoming.headers.host ?? "localhost"}${incoming.url ?? "/"}`, {
     method,
     headers,
-    ...(body === undefined ? {} : { body: new Uint8Array(body) }),
+    ...(body === undefined ? {} : { body, duplex: "half" as const }),
     signal: aborted.signal,
   });
-  const response = await fetch(request);
+  let response: Response;
+  try {
+    response = await fetch(request);
+  } catch (error) {
+    // Set while the handler read the body.
+    if (!(tooLarge as boolean)) throw error;
+    response = plain(413, "Request body too large.");
+  }
+  if (tooLarge as boolean) response = plain(413, "Request body too large.");
   const responseHeaders: Record<string, string> = {};
   response.headers.forEach((value, name) => {
     responseHeaders[name] = value;
   });
+  if (body !== undefined && !incoming.readableEnded) {
+    // Refused with the body unread: the connection ends with the answer instead of reading the rest.
+    responseHeaders["connection"] = "close";
+    outgoing.once("finish", () => {
+      setTimeout(() => incoming.destroy(), 1_000).unref();
+    });
+  }
   outgoing.writeHead(response.status, responseHeaders);
   if (response.body === null) {
     outgoing.end();

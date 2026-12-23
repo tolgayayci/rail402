@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EgressError, egressCodes, type EgressCode } from "@rail402.dev/safe-fetch";
-import { agentCodes, defaultPaid, paymentError, refusalOutcomes, type AgentCode } from "@rail402.dev/sdk";
+import { agentCodes, defaultPaid, paymentError, type AgentCode } from "@rail402.dev/sdk";
 import {
   createTools,
   errorFrom,
@@ -26,15 +26,15 @@ describe("a tool's error for a refused payment", () => {
     ["settle_upto_stellar_settled_elsewhere", false, "unknown"],
     ["settle_exact_stellar_transaction_submission_failed", false, "unknown"],
     ["settle_upto_stellar_transaction_submission_failed", false, "unknown"],
-    ["settle_exact_stellar_transaction_expired", false, "not_settled"],
-    ["settle_upto_stellar_transaction_expired", false, "not_settled"],
-    ["settle_exact_stellar_channel_unavailable", true, "not_settled"],
-    ["settle_upto_stellar_payer_rate_limited", true, "not_settled"],
+    ["settle_exact_stellar_transaction_expired", false, "unknown"],
+    ["settle_upto_stellar_transaction_expired", false, "unknown"],
+    ["settle_exact_stellar_channel_unavailable", false, "unknown"],
+    ["settle_upto_stellar_payer_rate_limited", false, "unknown"],
     ["invalid_exact_stellar_payload_invalid_signature", false, "unknown"],
     ["insufficient_funds", false, "unknown"],
-    ["invalid_exact_stellar_payload_wrong_amount", false, "not_settled"],
-    ["settle_upto_stellar_transaction_failed", false, "not_settled"],
-    ["something_the_seller_made_up", false, "not_settled"],
+    ["invalid_exact_stellar_payload_wrong_amount", false, "unknown"],
+    ["settle_upto_stellar_transaction_failed", false, "unknown"],
+    ["something_the_seller_made_up", false, "unknown"],
   ] as const)("reports %s as retryable %s, paid %s", async (code, retryable, paid) => {
     expect(errorFrom(refused(code), true)).toMatchObject({ code: "payment_rejected", retryable, paid });
     // The same through pay_and_call, as the agent sees it.
@@ -49,15 +49,6 @@ describe("a tool's error for a refused payment", () => {
       ok: false,
       error: { code: "payment_rejected", retryable, paid, details: { upstream: { code } } },
     });
-  });
-
-  it("follows the SDK's table for every facilitator code", () => {
-    for (const [code, outcome] of Object.entries(refusalOutcomes)) {
-      expect(errorFrom(refused(code), true), code).toMatchObject({
-        retryable: outcome.retryable,
-        paid: outcome.mayHavePaid ? "unknown" : "not_settled",
-      });
-    }
   });
 });
 

@@ -71,13 +71,13 @@ function isPublicStrkey(value: string): boolean {
 
 /**
  * Characters that must not reach a terminal or an agent's context from untrusted text: C0 (except tab
- * and line breaks) and C1 controls, bidirectional controls (including U+061C), and invisible format
- * characters (soft hyphen, zero-width characters, word joiner and invisible operators, the byte-order
- * mark, tag characters).
+ * and line breaks) and C1 controls, interlinear annotation marks, and every code point Unicode displays
+ * as nothing (Default_Ignorable_Code_Point: bidirectional controls, zero-width characters, variation
+ * selectors, fillers, tag characters).
  */
 const CONTROL =
   // eslint-disable-next-line no-control-regex
-  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u{E0000}-\u{E007F}]/gu;
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFF9-\uFFFB\p{Default_Ignorable_Code_Point}]/gu;
 
 /** Strips control, bidirectional and invisible format characters, without bounding the length. */
 function stripControls(text: string): string {

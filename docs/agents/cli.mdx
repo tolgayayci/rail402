@@ -121,8 +121,7 @@ A script can tell from the status alone whether retrying is safe.
 | 1      | Internal error (`cli_internal_error`)                                                                          |
 | 2      | Usage, configuration or key problem (for example `cli_usage_invalid`, `payment_cap_required`, `key_not_found`) |
 | 3      | Refused before signing: nothing was paid (for example `payment_per_call_cap_exceeded`)                         |
-| 4      | Signed but refused by the seller or its facilitator: not settled (`payment_rejected`)                          |
-| 5      | Paid or possibly paid: do not repeat without the same `--idempotency-key` (`paid` is `settled` or `unknown`)   |
+| 5      | Paid or possibly paid, a refused payment included: do not repeat without the same `--idempotency-key`          |
 | 6      | Temporarily unavailable: retry later (for example `discovery_unavailable`, `rpc_unavailable`)                  |
 | 7      | Not found (`listing_not_found`, `transaction_not_found`, `mcp_tool_not_found`, `account_not_found`)            |
 
@@ -132,14 +131,8 @@ a signed payment that never reached the seller (`payment_settlement_unconfirmed`
 with `paid: none`): nothing was paid, but its reserved budget stays pending until the authorization expires.
 Any failure after a payment was sent, including a budget ledger that cannot be written, reports `paid: unknown`.
 `retryable` says whether running the same command again can succeed. A paying command signs a new payment
-each time it runs, so for `payment_rejected` both `retryable` and `paid` come from the facilitator's code the
-seller passed on (`details.upstream.code`), from the same table the SDK and rail402-mcp use: `true` when the
-facilitator's code is retryable, such as `settle_exact_stellar_channel_unavailable` or a rate limit; `false`
-when the request itself must change, when the facilitator calls the payment final, or for a code the CLI does
-not know. A refusal after which the payment may still settle reports `paid: unknown` and exits 5, because a new
-payment could pay twice: `settlement_pending`, `…_settlement_in_progress`, `…_idempotency_conflict`,
-`…_transaction_submission_failed` (also sent for a submission the network already holds),
-`settle_exact_stellar_transaction_failed` and `settle_upto_stellar_settled_elsewhere`. See
+each time it runs, so a payment the seller refused (`payment_rejected`) is always `paid: unknown`, never retryable
+and exits 5: the seller still holds the signed payment. The code it passed on is in `details.upstream.code`. See
 [refused payments](/reference/error-codes#refused-payments). The
 [error-code reference](/reference/error-codes#client-codes) lists the exit status of every code.
 

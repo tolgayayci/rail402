@@ -31,7 +31,7 @@ export interface ClientCodeGroup extends CodeGroup {
 }
 
 const SDK =
-  "Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryable`, `paid` and `details`. For these codes, retryable means that making the same call again, which signs a new payment, can succeed; for `payment_rejected`, `retryable` and `paid` follow the facilitator's code, as Refused payments above explains.";
+  "Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryable`, `paid` and `details`. For these codes, retryable means that making the same call again, which signs a new payment, can succeed; a `payment_rejected` is never retryable and always `paid: unknown`, as Refused payments above explains.";
 const MCP =
   "Returned by the rail402-mcp tools as `isError: true` with `structuredContent.error` carrying the same fields.";
 const CLI =

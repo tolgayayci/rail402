@@ -141,9 +141,12 @@ export const listing: CommandHandler = {
 export function hitText(hit: SearchHit, position: number | undefined): string {
   const name = hit.seller.serviceName ?? (hit.toolName === null ? hit.resource : hit.toolName);
   const kind = hit.type === "mcp" ? `mcp ${hit.toolName ?? ""}`.trim() : `${hit.type} ${hit.method ?? "GET"}`;
-  const price = hit.prices[0];
+  const price = hit.prices.find((candidate) => candidate.withinPolicy) ?? hit.prices[0];
+  // Any token can call itself USDC: outside the policy its contract says what it is.
   const priceText =
-    price === undefined ? "no price on this network" : `${price.amount ?? price.atomic} ${price.asset}`;
+    price === undefined
+      ? "no price on this network"
+      : `${price.amount ?? price.atomic} ${price.withinPolicy || price.asset === price.assetContract ? price.asset : `${price.asset} (token ${price.assetContract})`}`;
   const lines = [
     `${position === undefined ? "" : `${String(position)}. `}${clean(name, 120)}  [${clean(kind, 80)}]  ${clean(priceText, 120)}`,
     `   ${clean(hit.resource, 500)}`,

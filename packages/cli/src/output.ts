@@ -28,11 +28,11 @@ export interface CliIo {
 }
 
 /** Characters JSON leaves raw that a terminal may act on: C1 controls and bidirectional overrides. */
-const UNSAFE_IN_JSON = /[\u007F-\u009F\u061C\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/g;
+const UNSAFE_IN_JSON = /[\u007F-\u009F\u2028\u2029\uFFF9-\uFFFB\p{Default_Ignorable_Code_Point}]/gu;
 
 /**
  * JSON with bigints as decimal strings. C0 controls are escaped by JSON itself; C1 controls and
- * bidirectional overrides are escaped here too, so seller text printed to a terminal is inert and the
+ * invisible characters (bidirectional overrides among them) are escaped here too, so seller text printed to a terminal is inert and the
  * document still parses to the same value.
  */
 export function toJson(value: unknown, indent?: number): string {
@@ -40,7 +40,12 @@ export function toJson(value: unknown, indent?: number): string {
     value,
     (_key, item: unknown) => (typeof item === "bigint" ? item.toString() : item),
     indent,
-  ).replace(UNSAFE_IN_JSON, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  ).replace(UNSAFE_IN_JSON, (char) =>
+    char
+      .split("")
+      .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`)
+      .join(""),
+  );
 }
 
 export function successDocument(command: string, network: string | undefined, result: unknown): string {
@@ -134,16 +139,12 @@ export function reportFailure(io: CliIo, json: boolean, command: string, failure
   if (typeof receipt?.transaction === "string") lines.push(`transaction: ${clean(receipt.transaction)}`);
   if (typeof receipt?.explorerUrl === "string") lines.push(`explorer: ${clean(receipt.explorerUrl)}`);
   if (failure.retryable && failure.paid === "none") lines.push("This can be retried.");
-  if (failure.retryable && failure.paid === "not_settled") {
-    lines.push("Nothing moved; this can be retried with a new payment.");
-  }
   io.stderr(`${lines.join("\n")}\n`);
   return status;
 }
 
 const PAID_HINT: Readonly<Record<Paid, string>> = {
   none: "",
-  not_settled: " (a signed payment was refused; it did not settle)",
   settled: " (the payment settled; do not retry)",
   unknown: " (money may have moved; check rail402 session show before retrying)",
 };

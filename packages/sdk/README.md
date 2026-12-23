@@ -39,7 +39,7 @@ console.log(found.chosen.listingId, found.payment?.explorerUrl);
 
 The network is always explicit: `stellar:testnet` has default endpoints and caps (0.10 USDC per call, 1.00 USDC
 per 24-hour window); `stellar:pubnet` requires an RPC URL, a Bazaar URL and caps. Every failure is a
-`PaymentError` with a stable `code`, a non-empty `reason` and `paid` (`none`, `not_settled`, `settled` or
+`PaymentError` with a stable `code`, a non-empty `reason` and `paid` (`none`, `settled` or
 `unknown`).
 
 | Entry point                  | Contents                                                                                                                                                         |

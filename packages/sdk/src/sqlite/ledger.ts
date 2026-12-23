@@ -108,7 +108,8 @@ export class SqliteSpendLedger implements SpendLedger {
       this.db = new DatabaseSync(path, { timeout: LEDGER_BUSY_TIMEOUT_MS });
       this.db.exec(`PRAGMA busy_timeout = ${LEDGER_BUSY_TIMEOUT_MS}`);
       this.db.exec("PRAGMA journal_mode = WAL");
-      this.db.exec("PRAGMA synchronous = NORMAL");
+      // A reservation is on disk before anything is signed for it, so a power loss forgets no payment.
+      this.db.exec("PRAGMA synchronous = FULL");
       this.db.exec("PRAGMA foreign_keys = ON");
       this.migrate();
       if (path !== ":memory:") restrictSidecars(path);
@@ -125,8 +126,9 @@ export class SqliteSpendLedger implements SpendLedger {
   startWindow(spec: WindowSpec, now = Date.now()): BudgetWindow {
     validateSpec(spec);
     return this.write(() => {
-      const open = this.openWindow(spec);
-      if (open !== undefined) this.run("UPDATE windows SET ended_at = ? WHERE id = ?", now, open.id);
+      const open = this.latestWindow(spec);
+      if (open !== undefined && open.endedAt === undefined)
+        this.run("UPDATE windows SET ended_at = ? WHERE id = ?", now, open.id);
       return this.createWindow(spec, now);
     });
   }
@@ -230,8 +232,9 @@ export class SqliteSpendLedger implements SpendLedger {
   }
 
   release(id: string, reason: ReleaseReason, now = Date.now()): boolean {
-    // A settlement confirmed on chain is final, even for a forced release.
-    const guard = reason === "forced" ? " AND NOT (state = 'settled' AND verified = 1)" : "";
+    // A settlement confirmed on chain is final, even for a forced release, and one counted as unprovable is
+    // not a false claim.
+    const guard = ` AND NOT (state = 'settled' AND verified = 1)${reason === "forced" ? "" : " AND unprovable = 0"}`;
     return this.transition(
       id,
       RELEASE_FROM[reason],
@@ -349,15 +352,17 @@ export class SqliteSpendLedger implements SpendLedger {
   }
 
   private currentWindow(spec: WindowSpec, now: number): BudgetWindow {
-    const plan = planWindow(this.openWindow(spec), spec, now);
+    const plan = planWindow(this.latestWindow(spec), spec, now);
     if (plan.action === "use") return plan.window;
     if (plan.end !== undefined) this.run("UPDATE windows SET ended_at = ? WHERE id = ?", now, plan.end.id);
     return this.createWindow(spec, now);
   }
 
-  private openWindow(spec: WindowSpec): BudgetWindow | undefined {
+  /** The window of the spec's name that started last. */
+  private latestWindow(spec: WindowSpec): BudgetWindow | undefined {
     const row = this.one(
-      "SELECT * FROM windows WHERE network = ? AND payer = ? AND name = ? AND ended_at IS NULL",
+      `SELECT * FROM windows WHERE network = ? AND payer = ? AND name = ?
+       ORDER BY started_at DESC, rowid DESC LIMIT 1`,
       spec.network,
       spec.payer,
       spec.name,

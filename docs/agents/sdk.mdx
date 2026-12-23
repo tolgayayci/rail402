@@ -235,11 +235,10 @@ A quote makes the unpaid request only and never signs.
 ## Results, errors and idempotency
 
 Every failure is a `PaymentError` with a stable `code`, a non-empty `reason`, `retryable`, `details` and
-`paid`, which says whether money may have moved: `none`, `not_settled`, `settled` or `unknown`. `retryable`
-says whether making the same call again, which signs a new payment, can succeed. For `payment_rejected`, both
-follow the facilitator's code the seller passed on (`details.upstream.code`): a refusal after which the payment
-may still settle, such as `settlement_pending`, is `paid: "unknown"` and never retryable. The table is exported
-as `refusalOutcomes`, and rail402-mcp and the CLI report the same values; see
+`paid`, which says whether money may have moved: `none`, `settled` or `unknown`. `retryable`
+says whether making the same call again, which signs a new payment, can succeed. A refused payment
+(`payment_rejected`) is always `paid: "unknown"` and never retryable, whatever code the seller passed on, and
+rail402-mcp and the CLI report the same; see
 [refused payments](/reference/error-codes#refused-payments). All codes are listed in the
 [error-code reference](/reference/error-codes#client-codes).
 

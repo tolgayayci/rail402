@@ -86,7 +86,7 @@ describe.skipIf(!available)("secret canary scan of the buyer on the local networ
     });
     expect(await outcome("settlement failed", () => http("/unsettled"))).toMatchObject({
       code: "payment_rejected",
-      paid: "not_settled",
+      paid: "unknown",
     });
     expect(await outcome("paid with an echo", () => http("/echo", "canary-sdk-echo"))).toMatchObject({
       paid: true,

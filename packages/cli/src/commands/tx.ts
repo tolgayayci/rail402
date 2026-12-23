@@ -1,6 +1,16 @@
+import { USDC, type StellarNetwork } from "@rail402.dev/stellar";
 import type { CommandHandler } from "../command.ts";
 import { clean, fields } from "../output.ts";
 import { withBuyer } from "./common.ts";
+
+/** A transferred token: its contract, since any token can call itself USDC, except for the network's own. */
+function tokenText(
+  network: StellarNetwork,
+  { contract, symbol }: { readonly contract: string; readonly symbol?: string | undefined },
+): string {
+  if (contract === USDC[network].contract) return USDC[network].symbol;
+  return clean(symbol === undefined ? contract : `${symbol} (token ${contract})`, 96);
+}
 
 /**
  * `rail402 tx <hash>`: a transaction read from the RPC and explained for an x402 buyer: fee sponsor,
@@ -54,7 +64,7 @@ export const tx: CommandHandler = {
                 "transfers:",
                 ...report.transfers.map(
                   (transfer) =>
-                    `  ${clean(transfer.amount.decimal ?? transfer.amount.atomic, 64)} ${clean(transfer.symbol ?? transfer.contract, 64)}  ${clean(transfer.from, 80)} -> ${clean(transfer.to, 80)}`,
+                    `  ${clean(transfer.amount.decimal ?? transfer.amount.atomic, 64)} ${tokenText(input.context.network, transfer)}  ${clean(transfer.from, 80)} -> ${clean(transfer.to, 80)}`,
                 ),
               ].join("\n"),
             );

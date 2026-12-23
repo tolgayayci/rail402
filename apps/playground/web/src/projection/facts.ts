@@ -317,7 +317,7 @@ export function paidStateOf(facts: RunFacts): "settled" | "unknown" | "none" {
         ? (details as Record<string, unknown>)["paid"]
         : undefined;
     if (paid === "settled" || paid === "unknown") return paid;
-    if (paid === "none" || paid === "not_settled") return "none";
+    if (paid === "none") return "none";
   }
   return "none";
 }

@@ -368,7 +368,9 @@ class LedgerState extends MemorySpendLedger {
           UNFINISHED_STATES.includes(row.state) ||
           (row.state === "settled" && !row.verified && !row.unprovable) ||
           carriedPending(row) > 0n ||
-          row.awaitingProof,
+          row.awaitingProof ||
+          // Resolved only now, perhaps by the retry that is about to look its key up.
+          latest - row.updatedAt < retentionMs,
       );
       if (open) continue;
       for (const row of rows) this.reservations.delete(row.id);

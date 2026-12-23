@@ -15,7 +15,7 @@ import {
 import { REGISTRIES } from "@rail402.dev/x402-index/registry";
 import { paymentError } from "../codes.ts";
 import { explorerUrl, type ExplorerProvider } from "../explorer.ts";
-import { toDecimal } from "../money.ts";
+import { isValidDecimals, toDecimal } from "../money.ts";
 import { sanitizeText } from "../redact.ts";
 
 /**
@@ -180,14 +180,20 @@ export async function inspectTransaction(
         to: topicAddress(event.topics[2]) ?? transfer.to,
         amount: {
           atomic: transfer.amount.toString(),
-          ...(facts === undefined ? {} : { decimal: toDecimal(transfer.amount, facts.decimals) }),
+          ...(facts === undefined || !isValidDecimals(facts.decimals)
+            ? {}
+            : { decimal: toDecimal(transfer.amount, facts.decimals) }),
         },
       });
     }
   }
 
-  // An authorization is proven when the chain shows it was checked: a Stellar Asset Contract's transfer
-  // from that address, or a valid signature by the address's own key (check E7 of the indexing rules).
+  // An authorization is proven when the chain shows it was checked: the transaction's own call is a Stellar
+  // Asset Contract's `transfer` from that address (a `transfer_from` moves it without its authorization), or
+  // the entry carries a valid signature by the address's own key (check E7 of the indexing rules).
+  const [only] = view.operations;
+  const direct = view.operations.length === 1 ? (only?.invocation ?? null) : null;
+  const directSender = direct?.fn === "transfer" ? topicAddress(direct.args[0]) : undefined;
   const network = networkId(passphrase);
   const x402 = x402Shape({
     operations,
@@ -198,6 +204,8 @@ export async function inspectTransaction(
         entry !== undefined &&
         address !== null &&
         ((entry.root?.fn === "transfer" &&
+          direct?.contract === entry.root.contract &&
+          directSender === address.base &&
           assetContractSenders.has(`${entry.root.contract}:${address.base}`)) ||
           signedByPayer(entry.entry, address, network, response.ledger));
       return { ...authorization, proven };
@@ -307,7 +315,8 @@ function bounded(value: unknown, depth: number): unknown {
   if (typeof value === "bigint") return value.toString();
   if (typeof value === "string") return sanitizeText(value, MAX_ARG_TEXT);
   if (value instanceof Uint8Array) return `[${String(value.byteLength)} bytes]`;
-  if (depth > 4 || value === null || typeof value !== "object") return value;
+  if (value === null || typeof value !== "object") return value;
+  if (depth > 4) return "[nested value]";
   if (Array.isArray(value)) return value.slice(0, MAX_ARGS).map((item) => bounded(item, depth + 1));
   return Object.fromEntries(
     Object.entries(value)

@@ -1,4 +1,5 @@
 import {
+  PUBNET,
   MemorySpendLedger,
   createBuyer,
   egressFromConfig,
@@ -68,7 +69,11 @@ export const openBuyer: OpenBuyer = async (context, options) => {
       bazaarUrl: agent.bazaarUrl,
       policy: agent.policy,
       ledger,
-      session: agent.session,
+      // On pubnet a new session name is a new budget, which `rail402 session start` opens, never a payment.
+      session:
+        agent.network === PUBNET && context.namedSession
+          ? { ...agent.session, autoCreate: false }
+          : agent.session,
       egress: egressFromConfig(agent),
       explorer: agent.explorer,
       ...(context.facilitatorUrl === undefined ? {} : { facilitatorUrl: context.facilitatorUrl }),

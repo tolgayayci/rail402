@@ -188,6 +188,46 @@ describe("findTransfers", () => {
     );
   });
 
+  it("proves no absence from a page of a node that is behind the end ledger", async () => {
+    const { server: rpcServer } = server([[]]);
+    const behind = {
+      ...rpcServer,
+      getEvents: async (request: rpc.Api.GetEventsRequest) => ({
+        ...(await rpcServer.getEvents(request)),
+        latestLedger: 155,
+      }),
+    } as typeof rpcServer;
+    await expect(
+      findTransfers(behind, { asset: token, from: payer, startLedger: 110, endLedger: 160 }),
+    ).rejects.toThrow(/not ingested ledger 160/);
+  });
+
+  it("reports a payment to the asset's issuer, which the asset contract emits as a burn", async () => {
+    const issuer = Keypair.random().publicKey();
+    const burn = (asset: string): rpc.Api.EventResponse => ({
+      ...eventResponse(120, asset),
+      topic: [
+        nativeToScVal("burn", { type: "symbol" }),
+        nativeToScVal(payer, { type: "address" }),
+        nativeToScVal(asset, { type: "string" }),
+      ],
+    });
+    const { server: rpcServer, requests } = server([[burn(`USDC:${issuer}`), burn("native")]]);
+    expect(
+      await findTransfers(rpcServer, { asset: token, from: payer, startLedger: 110, endLedger: 160 }),
+    ).toEqual([
+      {
+        contract: token,
+        from: payer,
+        to: issuer,
+        amount: 5n,
+        transaction: `hash-USDC:${issuer}`,
+        ledger: 120,
+      },
+    ]);
+    expect(requests[0]?.filters[0]?.topics).toHaveLength(3);
+  });
+
   it("keeps a muxed payer distinct from its base account", async () => {
     const muxed = new MuxedAccount(new Account(payer, "0"), "3").accountId();
     const { server: rpcServer } = server([[eventResponse(120, "a")]]);

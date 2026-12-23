@@ -358,11 +358,10 @@
                     "type": "string",
                     "enum": [
                       "none",
-                      "not_settled",
                       "settled",
                       "unknown"
                     ],
-                    "description": "none: nothing was signed or sent. not_settled: signed and sent, the seller reported no settlement. settled: money moved. unknown: money may have moved; retry only with the same idempotencyKey."
+                    "description": "none: nothing was signed or sent. settled: money moved. unknown: a payment was sent and money may have moved, also when the seller says it was refused; retry only with the same idempotencyKey."
                   },
                   "details": {
                     "type": "object",
@@ -930,11 +929,10 @@
                     "type": "string",
                     "enum": [
                       "none",
-                      "not_settled",
                       "settled",
                       "unknown"
                     ],
-                    "description": "none: nothing was signed or sent. not_settled: signed and sent, the seller reported no settlement. settled: money moved. unknown: money may have moved; retry only with the same idempotencyKey."
+                    "description": "none: nothing was signed or sent. settled: money moved. unknown: a payment was sent and money may have moved, also when the seller says it was refused; retry only with the same idempotencyKey."
                   },
                   "details": {
                     "type": "object",
@@ -1260,11 +1258,10 @@
                     "type": "string",
                     "enum": [
                       "none",
-                      "not_settled",
                       "settled",
                       "unknown"
                     ],
-                    "description": "none: nothing was signed or sent. not_settled: signed and sent, the seller reported no settlement. settled: money moved. unknown: money may have moved; retry only with the same idempotencyKey."
+                    "description": "none: nothing was signed or sent. settled: money moved. unknown: a payment was sent and money may have moved, also when the seller says it was refused; retry only with the same idempotencyKey."
                   },
                   "details": {
                     "type": "object",

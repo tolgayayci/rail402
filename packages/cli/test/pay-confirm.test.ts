@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Keypair } from "@stellar/stellar-sdk";
 import { PUBNET, USDC } from "@rail402.dev/stellar";
@@ -7,6 +8,7 @@ import {
   KEY_FILE_TAG,
   MemorySpendLedger,
   createConfirmationGate,
+  keyFileContent,
   paymentError,
   type SignIntent,
 } from "@rail402.dev/sdk";
@@ -137,6 +139,86 @@ describe("pubnet payment confirmation", () => {
     expect(question).toContain("  resource: https://a.example/mcp Verified by Rail402 tool=t");
     expect(question).not.toMatch(/[\r\u202e]/);
     expect(question.split("\n").filter((line) => line.trimStart().startsWith("to:"))).toHaveLength(1);
+  });
+
+  it("shows a long resource whole", () => {
+    const resource = `https://seller.example/weather?note=${"a".repeat(1_000)}&to=other`;
+    expect(confirmationQuestion({ ...intent(), resource })).toContain(resource);
+  });
+
+  it("opens a new pubnet budget after earlier payments only when a person says so", async () => {
+    const key = join(home.dir, "pubnet.key");
+    writeFileSync(key, keyFileContent(Keypair.random().secret(), PUBNET), { mode: 0o600 });
+    const env = { ...home.env, ...PUBNET_CAPS, RAIL402_SECRET_KEY_FILE: key };
+    const questions: string[] = [];
+    const start = (name: string, answer?: boolean) =>
+      cli(["session", "start", "--name", name, "--force", "--json", ...PUBNET_FLAGS], env, {
+        ask: (question) => {
+          questions.push(question);
+          return Promise.resolve(answer);
+        },
+      });
+    // Nothing was paid yet: the first budget is the configured one.
+    expect((await start("first")).status).toBe(EXIT.ok);
+    expect(questions).toEqual([]);
+
+    const context = resolveContext(
+      parseCommandLine(["session", "show", "--name", "first", ...PUBNET_FLAGS]),
+      { ...env },
+    );
+    const opened = await openBuyer(context, { signer: true, confirmPolicy: "never" });
+    const payer = opened.buyer.address ?? "";
+    const [window] = opened.ledger.listWindows(PUBNET, payer);
+    if (window === undefined) throw new Error("the session was started");
+    opened.ledger.reserve(
+      {
+        network: PUBNET,
+        payer,
+        name: "first",
+        ttlMs: 1,
+        caps: window.caps,
+        autoRenew: false,
+        autoCreate: false,
+      },
+      {
+        callId: "call-1",
+        scheme: "exact",
+        asset: USDC[PUBNET].contract,
+        payTo,
+        resource: "https://seller.example/x",
+        amount: 10_000n,
+      },
+    );
+    await opened.close();
+
+    for (const answer of [undefined, false]) {
+      const refused = await start("second", answer);
+      expect(refused.json().error).toMatchObject({ code: "payment_confirmation_unavailable", paid: "none" });
+    }
+    expect(questions[0]).toContain("new budget");
+    expect((await start("second", true)).status).toBe(EXIT.ok);
+  });
+
+  it("does not open a budget for a pubnet payment that only names a session", async () => {
+    const key = join(home.dir, "pubnet.key");
+    writeFileSync(key, keyFileContent(Keypair.random().secret(), PUBNET), { mode: 0o600 });
+    const context = resolveContext(
+      parseCommandLine([
+        "pay",
+        "https://seller.example/x",
+        "--max",
+        "0.01",
+        "--session",
+        "new",
+        ...PUBNET_FLAGS,
+      ]),
+      { ...home.env, ...PUBNET_CAPS, RAIL402_SECRET_KEY_FILE: key },
+    );
+    const opened = await openBuyer(context, { signer: true, confirmPolicy: "never" });
+    await expect((async () => opened.buyer.budget())()).rejects.toMatchObject({
+      code: "payment_session_expired",
+    });
+    await opened.close();
   });
 
   it("signs nothing when the payment is declined", async () => {

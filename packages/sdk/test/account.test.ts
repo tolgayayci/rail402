@@ -33,6 +33,7 @@ const passphrase = Networks.TESTNET;
 const issuer = Keypair.random().publicKey();
 const usdc = new Asset("USDC", issuer);
 const HASH = "c".repeat(64);
+const hashOf = (transaction: Transaction | undefined) => transaction?.hash().toString("hex");
 
 interface FakeServerOptions {
   readonly balance?: bigint | undefined;
@@ -165,8 +166,9 @@ describe("account onboarding", () => {
   it("adds a trustline with one changeTrust from the account, signed by its key", async () => {
     const key = KeyHolder.random();
     const { chain, sent } = fakeChain(key.address);
-    await expect(addTrustline(chain, keySetupSigner(key, passphrase, scope), usdc)).resolves.toBe(HASH);
+    const added = await addTrustline(chain, keySetupSigner(key, passphrase, scope), usdc);
     const [transaction] = sent;
+    expect(added).toBe(hashOf(transaction));
     expect(transaction?.source).toBe(key.address);
     expect(transaction?.operations).toMatchObject([{ type: "changeTrust" }]);
     expect(transaction?.fee).toBe("250");
@@ -181,9 +183,11 @@ describe("account onboarding", () => {
   it("buys the asset with XLM paid to the account itself, keeping the reserve", async () => {
     const key = KeyHolder.random();
     const { chain, sent } = fakeChain(key.address, { balance: 10_000n * 10_000_000n });
-    await expect(
-      buyAsset(chain, keySetupSigner(key, passphrase, scope), { asset: usdc, amount: "1" }),
-    ).resolves.toBe(HASH);
+    const bought = await buyAsset(chain, keySetupSigner(key, passphrase, scope), {
+      asset: usdc,
+      amount: "1",
+    });
+    expect(bought).toBe(hashOf(sent[0]));
     expect(sent[0]?.operations).toMatchObject([
       {
         type: "pathPaymentStrictReceive",
@@ -203,6 +207,78 @@ describe("account onboarding", () => {
     await expect(
       buyAsset(missing.chain, keySetupSigner(key, passphrase, scope), { asset: usdc, amount: "1" }),
     ).rejects.toMatchObject({ code: "account_not_found" });
+  });
+
+  it("offers at most maxSpend for a purchase, which pubnet requires", async () => {
+    const key = KeyHolder.random();
+    const { chain, sent } = fakeChain(key.address);
+    const maxSpend = 5n * 10_000_000n;
+    await buyAsset(chain, keySetupSigner(key, passphrase, { ...scope, maxSpend }), {
+      asset: usdc,
+      amount: "1",
+      maxSpend,
+    });
+    expect(sent[0]?.operations).toMatchObject([{ sendMax: "5.0000000" }]);
+    // A signer bound to a lower limit refuses the purchase, whatever the caller asks for.
+    await expect(
+      buyAsset(chain, keySetupSigner(key, passphrase, { ...scope, maxSpend }), {
+        asset: usdc,
+        amount: "1",
+        maxSpend: maxSpend + 1n,
+      }),
+    ).rejects.toMatchObject({ code: "account_funding_failed" });
+
+    const pubnet = { ...chain, passphrase: Networks.PUBLIC };
+    await expect(
+      buyAsset(pubnet, keySetupSigner(key, Networks.PUBLIC, scope), { asset: usdc, amount: "1" }),
+    ).rejects.toMatchObject({ code: "account_funding_failed" });
+    await expect(
+      buyAsset(pubnet, keySetupSigner(key, Networks.PUBLIC, scope), { asset: usdc, amount: "1", maxSpend }),
+    ).rejects.toMatchObject({ code: "account_funding_failed" });
+    expect(sent).toHaveLength(1);
+    await buyAsset(pubnet, keySetupSigner(key, Networks.PUBLIC, { ...scope, maxSpend }), {
+      asset: usdc,
+      amount: "1",
+      maxSpend,
+    });
+    expect(sent).toHaveLength(2);
+  });
+
+  it("never invites a second purchase while the first one's outcome is unknown", async () => {
+    const key = KeyHolder.random();
+    const signer = keySetupSigner(key, passphrase, scope);
+    const purchase = { asset: usdc, amount: "1" };
+    const lost = fakeChain(key.address);
+    const send = lost.chain.server.sendTransaction.bind(lost.chain.server);
+    // The RPC takes the transaction, and the answer is lost: the outcome is still read by its hash.
+    lost.chain.server.sendTransaction = async (transaction) => {
+      await send(transaction);
+      throw new Error("socket closed");
+    };
+    expect(await buyAsset(lost.chain, signer, purchase)).toBe(hashOf(lost.sent[0]));
+
+    const soon = Math.floor(Date.now() / 1000);
+    const missing = (latestLedgerCloseTime: number) =>
+      fakeChain(key.address, {
+        final: { status: rpc.Api.GetTransactionStatus.NOT_FOUND, latestLedgerCloseTime },
+      });
+    const waiting = missing(soon);
+    await expect(buyAsset(waiting.chain, signer, purchase)).rejects.toMatchObject({
+      code: "account_funding_failed",
+      retryable: false,
+      details: { status: "UNKNOWN", transaction: expect.stringMatching(/^[0-9a-f]{64}$/) as string },
+    });
+    // A ledger closed after the transaction's time bound without it: it can never apply.
+    await expect(buyAsset(missing(soon + 3_600).chain, signer, purchase)).rejects.toMatchObject({
+      code: "account_funding_failed",
+      details: { status: "EXPIRED" },
+    });
+    const unread = fakeChain(key.address);
+    unread.chain.server.pollTransaction = () => Promise.reject(new Error("down"));
+    await expect(buyAsset(unread.chain, signer, purchase)).rejects.toMatchObject({
+      retryable: false,
+      details: { status: "UNKNOWN" },
+    });
   });
 
   it("reports a refused or failed transaction with its result code", async () => {

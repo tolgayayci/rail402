@@ -6,8 +6,8 @@ import {
   type SearchHit,
   type SearchPage,
 } from "@rail402.dev/sdk";
-import { stringFlag } from "../args.ts";
-import { EXIT } from "../codes.ts";
+import { booleanFlag, stringFlag } from "../args.ts";
+import { EXIT, usage } from "../codes.ts";
 import type { CommandHandler, CommandOutcome } from "../command.ts";
 import { clean, cleanBlock, fields, pretty } from "../output.ts";
 import { hitText } from "./discovery.ts";
@@ -106,6 +106,11 @@ export const purchase: CommandHandler = {
     const idempotencyKey = stringFlag(flags, "idempotency-key");
     const call = callInputFrom(flags);
     const pickText = stringFlag(flags, "pick");
+    if (pickText !== undefined && POSITION.test(pickText) && booleanFlag(flags, "yes")) {
+      throw usage(
+        "With --yes, --pick takes a listing id: a new search may put another listing at that position.",
+      );
+    }
     return withBuyer(
       input,
       { signer: true, requireSigner: true, ...paymentConfirmation(input) },
@@ -125,10 +130,13 @@ export const purchase: CommandHandler = {
   },
 };
 
+/** A `--pick` that names a position in the results. */
+const POSITION = /^[1-9][0-9]{0,2}$/;
+
 /** `--pick 2` takes the second result; `--pick <listing id>` takes that listing. */
 function picker(text: string): (page: SearchPage) => SearchPage["hits"][number] {
   return (page) => {
-    const position = /^[1-9][0-9]{0,2}$/.test(text) ? Number(text) : undefined;
+    const position = POSITION.test(text) ? Number(text) : undefined;
     const hit =
       position === undefined ? page.hits.find((item) => item.listingId === text) : page.hits[position - 1];
     if (hit === undefined) {

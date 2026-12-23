@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { paymentError, type ConfirmPolicy, type ConfirmSigning } from "@rail402.dev/sdk";
 import {
   ConfirmationRequired,
+  MAX_SHOWN_RESOURCE,
   covers,
   type ConfirmationScope,
   type ToolCallContext,
@@ -26,7 +27,12 @@ export function createMcpConfirmation(policy: ConfirmPolicy): McpConfirmation {
     const context = storage.getStore();
     const answer = context?.answer;
     if (answer !== undefined && covers(answer.intent, intent)) return answer.approved;
-    if (answer !== undefined && !answer.approved) return false;
+    if (intent.resource.length > MAX_SHOWN_RESOURCE) {
+      throw paymentError("payment_confirmation_unavailable", {
+        reason: `The resource is longer than ${String(MAX_SHOWN_RESOURCE)} characters, too long to show whole in a confirmation.`,
+        callId: intent.callId,
+      });
+    }
     if (context?.canElicit !== true) {
       throw paymentError("payment_confirmation_unavailable", {
         reason:
@@ -39,6 +45,12 @@ export function createMcpConfirmation(policy: ConfirmPolicy): McpConfirmation {
   return {
     policy,
     confirm: policy === "never" ? undefined : confirm,
-    run: (context, body) => storage.run(context ?? { canElicit: false }, body),
+    run: (context, body) => {
+      // A declined form ends the call it was shown for, even when another form has approved the same scope since.
+      if (context?.answer?.approved === false) {
+        return Promise.reject(paymentError("payment_confirmation_declined"));
+      }
+      return storage.run(context ?? { canElicit: false }, body);
+    },
   };
 }

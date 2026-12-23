@@ -101,7 +101,7 @@ its own payment within one ledger); the residual risk says what bounds it.
 | R1  | Replay                         | The same authorization is settled twice                                               | TE     | Mitigated     | 6     |
 | R2  | Replay                         | The same authorization in a new envelope                                              | T      | Mitigated     | 3     |
 | R3  | Replay                         | An authorization replayed on another network                                          | T      | Mitigated     | 3     |
-| R4  | Replay                         | Paid once, served many times                                                          | SE     | Accepted risk | 32    |
+| R4  | Replay                         | Paid once, served many times                                                          | SE     | Mitigated     | 39    |
 | R5  | Replay                         | An upto authorization settled for zero stays usable                                   | T      | Mitigated     | 30    |
 | F1  | Front-running                  | A copied exact authorization lands first                                              | D      | Accepted risk | 2     |
 | F2  | Front-running                  | The seller is told the payment failed although it settled                             | R      | Mitigated     | 34    |
@@ -294,15 +294,15 @@ Mitigated · Tampering, Elevation of privilege · boundary TB2 (Seller and facil
 **Mitigations**
 
 - One settlement record per (network, payer, nonce), claimed before any RPC work; later requests answer from the record instead of submitting. ([`packages/store-postgres/migrations/0001_settlement.sql`](https://github.com/tolgayayci/rail402/blob/main/packages/store-postgres/migrations/0001_settlement.sql), `UNIQUE (network, payer, nonce)`)
-- The settle path looks the authorization up first and answers a repeat with the recorded response, marked as a repeat. ([`packages/facilitator/src/engine.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/src/engine.ts), `answerRepeat`)
+- The settle path looks the authorization up first and answers a repeat from the record, marked as a repeat, without submitting anything. ([`packages/facilitator/src/engine.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/src/engine.ts), `answerRepeat`)
 - A request whose terms differ from the recorded request is refused, never given the stored success. ([`packages/facilitator/src/fingerprint.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/src/fingerprint.ts), `requestHash`)
 - Verify reads the ledger and refuses an authorization that is being settled or already was. ([`packages/facilitator/src/scheme.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/src/scheme.ts), `alreadySubmitted`)
 
 **Tests**
 
-- [`packages/facilitator/test/settlement.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/settlement.integration.test.ts): answers a repeated settle with the original result and moves funds once
-- [`packages/facilitator/test/settlement.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/settlement.integration.test.ts): settles concurrent duplicates exactly once, all callers getting the same result
-- [`apps/rail402/test/idempotency.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/rail402/test/idempotency.integration.test.ts): settles 5 concurrent repeats once: one transfer, one original, identical bodies
+- [`packages/facilitator/test/settlement.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/settlement.integration.test.ts): refuses a repeated settle with the original transaction and moves funds once
+- [`packages/facilitator/test/settlement.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/settlement.integration.test.ts): settles concurrent duplicates exactly once, one caller getting the success
+- [`apps/rail402/test/idempotency.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/rail402/test/idempotency.integration.test.ts): settles 5 concurrent repeats once: one transfer, one success, four refusals that name it
 - [`apps/rail402/test/idempotency.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/rail402/test/idempotency.integration.test.ts): never answers a request for different terms with the stored success
 - [`apps/rail402/test/idempotency.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/rail402/test/idempotency.integration.test.ts): reports a settlement in progress to verify, then the used authorization
 - [`packages/facilitator/src/testing.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/src/testing.ts): grants exactly one claim per authorization, even under concurrency
@@ -363,24 +363,33 @@ Mitigated · Tampering · boundary TB2 (Seller and facilitator) · asset: Payer 
 
 ### R4. Paid once, served many times
 
-Accepted risk · Spoofing, Elevation of privilege · boundary TB1 (Buyer and seller) · asset: Seller revenue
+Mitigated · Spoofing, Elevation of privilege · boundary TB1 (Buyer and seller) · asset: Seller revenue
 
-**Threat.** A buyer pays once and sends the same PAYMENT-SIGNATURE several times, concurrently or later. A stock upfront seller calls /settle without /verify; in the authorization flow, copies sent together all pass /verify before the first one settles. Either way the seller serves on a successful /settle, and an idempotent facilitator answers every repeat with the same success.
+**Threat.** A buyer pays once and sends the same PAYMENT-SIGNATURE several times, concurrently or later. A stock upfront seller calls /settle without /verify; in the authorization flow, copies sent together all pass /verify before the first one settles. Either way the seller serves on a successful /settle, so a facilitator that answers every repeat with the same success lets one payment buy several responses.
 
-**What Stellar makes different.** Nothing Stellar-specific allows it: it follows from answering repeats with the stored result, which the x402 idempotency requirement asks for. The Stellar part is that the answer carries the one settlement transaction hash, which a seller can deduplicate on.
+**What Stellar makes different.** Nothing Stellar-specific allows it: it follows from answering repeats with the stored success. The Stellar part is that every answer carries the one settlement transaction hash, which a seller can check or deduplicate on.
 
 **Preconditions.** A seller that serves on a successful /settle without remembering which settlements it already served. **Impact.** The seller serves a paid resource more than once for one payment. The buyer is charged once.
 
 **Mitigations**
 
+- A payment's success is returned to one /settle request. Every other request for the settled payment, concurrent or later, is refused with duplicate_settlement and the transaction hash, so stock middleware serves one response. Only when the request that started the settlement was answered settlement_pending may one later request receive the success, taken in one atomic step across replicas. The attempt id a request carries never earns a success, because the buyer writes the payment's extensions. ([`packages/facilitator/src/engine.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/src/engine.ts), `answerExisting`)
 - Every repeated /settle answer carries a repeat marker in EXTENSION-RESPONSES (rail402.settlement.repeat), with the attempt id of the request that holds the settlement's claim as the repeat is answered (rail402.settlement.attempt): the one that started it, or the one that took a stale claim over and settled it, whose id replaces the abandoned request's, also for a repeat that waited through the takeover. The Bazaar never lists rail402 as an extension a resource declares. ([`packages/facilitator/src/responses.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/src/responses.ts), `markRepeat`)
 - The seller helpers refuse a second request whose settlement is a repeat or a transaction already served. Each /settle they send carries a new random attempt id, and the marker is set aside only when it echoes one of their own attempts that may have settled the payment without a success served for it (the facilitator answered settlement_pending, or /settle brought no answer of the facilitator's own: anything but its x402 settle body). That success is served once. A marked success that echoes another id (another seller, replica, an earlier run, or a request that took over a stale claim), no id, or an id already resumed is refused, whatever the timing; a refusal in the facilitator's own x402 body waits for nothing, and a refused repeat never counts as the serve. ([`packages/sdk/src/seller/dedupe.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/sdk/src/seller/dedupe.ts), `withSettleDedupe`)
 - In the authorization flow, verify refuses an authorization that is being settled or was, so a copy sent after the first settlement started never reaches the handler. ([`packages/facilitator/src/scheme.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/src/scheme.ts), `alreadySubmitted`)
 - The demo seller settles every route and tool, exact and upto, through withSettleDedupe, and so do the Playground's lab sellers; the seller quickstart, the HTTP seller example and the seller helpers page wrap their facilitator client the same way, in both flows. ([`apps/demo-seller/src/seller.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/demo-seller/src/seller.ts), `withSettleDedupe`)
 - The Playground's lab sellers wrap their facilitator client in withSettleDedupe inside the trace recorder, so a refused copy is traced as refused. ([`apps/playground/src/lab/mount.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/playground/src/lab/mount.ts), `withSettleDedupe`)
+- withPaymentLock keeps copies sent together from running a seller's handler more than once in the authorization flow: the first verified copy takes a lock on the payer and nonce, the others are refused before the handler, and a failed handler or settlement frees it. The demo seller uses it on every route and tool. Sellers without it still do the work of each copy, though they serve one. ([`packages/sdk/src/seller/lock.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/sdk/src/seller/lock.ts), `withPaymentLock`)
 
 **Tests**
 
+- [`packages/facilitator/test/idempotency.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/idempotency.test.ts): returns the success of a request that was answered pending to one later request only
+- [`packages/facilitator/test/idempotency.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/idempotency.test.ts): gives no copy the success because of the attempt id it carries, which the buyer can choose
+- [`packages/facilitator/src/testing.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/src/testing.ts): gives an owed success to one request, only once the settlement succeeded
+- [`packages/sdk/test/settle-dedupe.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/sdk/test/settle-dedupe.test.ts): serves concurrent and later copies of one payment once on a stock seller, without the wrapper
+- [`packages/sdk/test/seller.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/sdk/test/seller.test.ts): judges Rail402's refusal of a repeat like the success it stands for
+- [`packages/sdk/test/payment-lock.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/sdk/test/payment-lock.test.ts): runs the handler once for copies of one payment sent together
+- [`packages/sdk/test/payment-lock.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/sdk/test/payment-lock.test.ts): serves the same payment again after the handler or the settlement failed
 - [`apps/rail402/test/app.test.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/rail402/test/app.test.ts): sends the recorded body and moves the repeat marker into EXTENSION-RESPONSES
 - [`packages/sdk/test/seller.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/sdk/test/seller.test.ts): trusts Rail402's repeat marker, even for a settlement it never saw
 - [`packages/sdk/test/seller.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/sdk/test/seller.test.ts): serves a payment the stock resource server settles again after settlement_pending
@@ -405,7 +414,7 @@ Accepted risk · Spoofing, Elevation of privilege · boundary TB1 (Buyer and sel
 - [`apps/rail402/test/service.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/rail402/test/service.integration.test.ts): echoes the settle attempt id the first request carried to every repeat
 - [`packages/sdk/test/seller.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/sdk/test/seller.test.ts): keeps the waits made before a flood of payments that fail in transit
 - [`packages/sdk/test/seller.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/sdk/test/seller.test.ts): never lets refused replays of other payments push out a payment it served
-- [`packages/facilitator/test/idempotency.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/idempotency.test.ts): answers the same request from the record, marked as a repeat
+- [`packages/facilitator/test/idempotency.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/idempotency.test.ts): refuses the same request once its success was returned, marked as a repeat
 - [`packages/sdk/test/seller.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/sdk/test/seller.integration.test.ts): does not serve a replayed payment signature again
 - [`packages/sdk/test/seller.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/sdk/test/seller.integration.test.ts): serves an upfront settlement once when the facilitator answers its repeat
 - [`apps/demo-seller/test/seller.test.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/demo-seller/test/seller.test.ts): serves concurrent copies of one payment once, whether or not the facilitator marks the repeats
@@ -416,7 +425,7 @@ Accepted risk · Spoofing, Elevation of privilege · boundary TB1 (Buyer and sel
 
 **Conformance runs.** `live-matrix` case `replay-idempotent`.
 
-**Residual risk.** A seller on stock middleware, in either flow, that does not wrap its facilitator client with withSettleDedupe, or deduplicate PAYMENT-RESPONSE.transaction itself, can serve concurrent copies of one payment. The seller quickstart, the seller helpers page and the HTTP seller example all wrap it. A seller paired with a facilitator that does not record and echo the attempt id refuses buyers whose answer was lost or pending; with a facilitator that sends no marker at all, wrappers that can accept the same payment must share one memory.
+**Residual risk.** None for a seller that serves on a successful /settle of this service: copies are refused, though an authorization-flow handler may still run for each copy that passed /verify before the response is withheld. A seller on stock middleware refuses a buyer whose payment settled while the answer to /settle was lost, and the refusal names the transaction to check; withSettleDedupe serves that buyer once. With another facilitator, a seller that wraps nothing can still serve copies. A seller paired with a facilitator that does not record and echo the attempt id refuses buyers whose answer was lost or pending; with a facilitator that sends no marker at all, wrappers that can accept the same payment must share one memory.
 
 ### R5. An upto authorization settled for zero stays usable
 
@@ -537,7 +546,7 @@ Mitigated · Repudiation · boundary TB2 (Seller and facilitator) · asset: Sell
 - [`packages/facilitator/test/upto-engine.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/upto-engine.test.ts): keep a failure open while the search for the other transaction cannot be read
 - [`packages/facilitator/test/upto-engine.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/upto-engine.test.ts): report a settlement whose search stays behind for a minute as unresolvable
 - [`packages/facilitator/test/upto-engine.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/upto-engine.test.ts): keep a failure open while the consuming ledger is older than the history of the RPC that scans it
-- [`packages/facilitator/test/upto-engine.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/upto-engine.test.ts): leave a used-nonce failure unresolved when its nonce reads unused at the ledger it failed in
+- [`packages/facilitator/test/upto-engine.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/upto-engine.test.ts): leave a used-nonce failure unresolved when its nonce reads unused past the authorization's expiration
 - [`packages/facilitator/test/upto-engine.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/upto-engine.test.ts): keep waiting while a send may have been accepted, then succeed through someone else's fee bump
 - [`packages/facilitator/test/upto-engine.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/upto-engine.test.ts): expire once the ledger bound passed and nothing carried the authorization
 - [`packages/facilitator/test/upto-engine.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/upto-engine.test.ts): keep waiting when a send the look's copy of the settlement predates was accepted
@@ -560,7 +569,7 @@ Mitigated · Repudiation · boundary TB2 (Seller and facilitator) · asset: Sell
 - [`packages/facilitator/test/first-submission.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/first-submission.test.ts): names an expired authorization at once when the transaction failed past the payer's expiration
 - [`packages/facilitator/test/first-submission.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/first-submission.test.ts): sends nothing more once its transaction failed inside another fee bump and gave its channel back
 - [`packages/facilitator/test/first-submission.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/test/first-submission.test.ts): sends nothing after its own failed transaction gave the channel back, when a lagging RPC then misses it
-- [`packages/sdk/test/refusal.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/sdk/test/refusal.test.ts): applies the table to every code it holds, and never invites a second payment
+- [`packages/cli/test/basics.test.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/cli/test/basics.test.ts): never invites a new payment after a refusal, whatever code the seller passed on
 
 **Residual risk.** A settlement whose consuming ledger no RPC still holds stays unresolved and is reported (O4); reconciliation runs immediately after the failure, well inside the retention window. Soroban keeps a consumed nonce's entry until the later of the authorization's expiration and the consuming ledger plus the network's minimum temporary entry lifetime (about a day on pubnet, an hour on testnet); a failure without diagnostics, on an expired authorization, or on any exact cause that leaves the authorization usable, first searched after that finds no consumption and is kept as failed, while one on the used nonce is left unresolved.
 

@@ -306,6 +306,13 @@ export function storeOutcome(
   signed: SignedPayment,
   outcome: { readonly result: CallResult } | { readonly error: PaymentError },
 ): void {
+  const { reservationId } = signed.authorization;
+  try {
+    // Only a call with a key can be replayed: a seller's content is not kept for any other.
+    if (context.ledger.get(reservationId)?.idempotencyKey === undefined) return;
+  } catch {
+    return;
+  }
   const stored: StoredOutcome =
     "result" in outcome
       ? {
@@ -331,7 +338,7 @@ export function storeOutcome(
           callId: outcome.error.callId ?? signed.authorization.callId,
         };
   try {
-    context.ledger.storeResult(signed.authorization.reservationId, JSON.stringify(stored));
+    context.ledger.storeResult(reservationId, JSON.stringify(stored));
   } catch {
     // The outcome still reaches the caller; a replay then answers payment_in_progress until the
     // chain resolves the payment.
@@ -763,10 +770,17 @@ function receipt(
   };
 }
 
-/** The budget as it stands, or null without a signer. */
+/**
+ * The budget as it stands, or null without a signer or without a window that is open: one that ended
+ * while the seller answered must not cost the buyer the response it paid for.
+ */
 export function snapshot(context: FlowContext): BudgetSnapshot | null {
   if (context.spec === undefined) return null;
-  return budgetSnapshot(context.ledger, context.spec, context.policy);
+  try {
+    return budgetSnapshot(context.ledger, context.spec, context.policy);
+  } catch {
+    return null;
+  }
 }
 
 /**

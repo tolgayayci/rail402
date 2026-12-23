@@ -155,10 +155,10 @@ export function layerOfCode(code: string, upstream?: string): RefusalLayer {
   return "playground";
 }
 
-/** Whether money may have moved with the failed call: `none` and `not_settled` mean it did not. */
+/** Whether money may have moved with the failed call: `none` means it did not. */
 export function nothingPaid(error: unknown): boolean {
   if (!isPaymentError(error)) return !isRail402Error(error) || !error.code.startsWith("payment_");
-  return error.paid === "none" || error.paid === "not_settled";
+  return error.paid === "none";
 }
 
 /** The upstream refusal code a `payment_rejected` error carries (the facilitator's or seller's). */

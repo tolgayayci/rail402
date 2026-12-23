@@ -300,16 +300,20 @@ export function paymentRequiredFromResult(result: CallToolResult): unknown {
 export function paymentRequiredFromError(error: unknown): unknown {
   if (!(error instanceof ProtocolError) || !PAYMENT_REQUIRED_ERROR_CODES.has(error.code)) return undefined;
   const data = error.data as Record<string, unknown> | undefined;
-  if (isPaymentRequiredShape(data)) return data;
-  if (isPaymentRequiredShape(data?.["x402"])) return data["x402"];
-  return undefined;
+  const candidate = isPaymentRequiredShape(data) ? data : data?.["x402"];
+  return isPaymentRequiredShape(candidate) && jsonBytes(candidate) <= INLINE_BODY_BYTES
+    ? candidate
+    : undefined;
 }
+
+/** Most content items of a tool result passed on. */
+const MAX_CONTENT_ITEMS = 256;
 
 /** Seller content as bounded text: text items cleaned, anything else summarized. */
 export function toOutcome(result: CallToolResult): McpOutcome {
   let budget = INLINE_BODY_BYTES;
-  let truncated = false;
-  const content = result.content.map((item) => {
+  let truncated = result.content.length > MAX_CONTENT_ITEMS;
+  const content = result.content.slice(0, MAX_CONTENT_ITEMS).map((item) => {
     let text: string;
     if (item.type === "text") {
       text = item.text;

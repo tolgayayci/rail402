@@ -73,7 +73,6 @@ export const EXIT = {
   internal: 1,
   usage: 2,
   refused: 3,
-  rejected: 4,
   paid: 5,
   unavailable: 6,
   notFound: 7,
@@ -109,7 +108,7 @@ const NOT_FOUND_CODES: ReadonlySet<string> = new Set<CliErrorCode>([
 
 /**
  * The exit status of a failure. `paid` decides first, because it is what makes a retry unsafe:
- * settled or unknown is 5, and a signed payment the seller refused is 4. Otherwise usage problems
+ * settled or unknown is 5, a signed payment the seller refused included. Otherwise usage problems
  * are 2, missing things 7, temporary failures 6, an unexpected failure 1, and any other refusal
  * (nothing was signed) 3.
  */
@@ -119,7 +118,6 @@ export function exitStatusFor(failure: {
   readonly retryable: boolean;
 }): ExitStatus {
   if (failure.paid === "settled" || failure.paid === "unknown") return EXIT.paid;
-  if (failure.paid === "not_settled") return EXIT.rejected;
   if (USAGE_CODES.has(failure.code)) return EXIT.usage;
   if (NOT_FOUND_CODES.has(failure.code)) return EXIT.notFound;
   if (failure.retryable) return EXIT.unavailable;

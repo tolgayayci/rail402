@@ -41,18 +41,17 @@ Human-readable text is the default. With `--json` (or `RAIL402_OUTPUT=json`), st
 {"v":1,"ok":false,"command":"pay","error":{"code":"payment_per_call_cap_exceeded","reason":"…","retryable":false,"paid":"none"}}
 ```
 
-`paid` says whether money may have moved: `none`, `not_settled`, `settled` or `unknown`.
+`paid` says whether money may have moved: `none`, `settled` or `unknown`.
 
-| Exit | Meaning                                                                      |
-| ---- | ---------------------------------------------------------------------------- |
-| 0    | success (including a resource that did not ask for payment)                  |
-| 1    | unexpected internal error                                                    |
-| 2    | usage, configuration or key problem                                          |
-| 3    | refused before signing: nothing was signed (also: `seller` found problems)   |
-| 4    | a signed payment was refused by the seller or facilitator and did not settle |
-| 5    | paid, or possibly paid: do not retry; check `rail402 session show`           |
-| 6    | temporarily unavailable, nothing was paid: retry later                       |
-| 7    | not found (listing, transaction, MCP tool, account)                          |
+| Exit | Meaning                                                                    |
+| ---- | -------------------------------------------------------------------------- |
+| 0    | success (including a resource that did not ask for payment)                |
+| 1    | unexpected internal error                                                  |
+| 2    | usage, configuration or key problem                                        |
+| 3    | refused before signing: nothing was signed (also: `seller` found problems) |
+| 5    | paid, or possibly paid: do not retry; check `rail402 session show`         |
+| 6    | temporarily unavailable, nothing was paid: retry later                     |
+| 7    | not found (listing, transaction, MCP tool, account)                        |
 
 ## Configuration
 

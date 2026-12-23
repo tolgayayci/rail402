@@ -11,7 +11,8 @@ import {
 } from "@rail402.dev/upto";
 import { UptoStellarScheme } from "@rail402.dev/upto/client";
 import {
-  consumedAuthorization,
+  authorizationEntriesIn,
+  consumedNonceIn,
   contractEventsOf,
   decodeContractCall,
   type StellarNetwork,
@@ -182,19 +183,21 @@ export function uptoScheme(options: UptoSchemeOptions = {}): StellarSchemeAdapte
 
 /**
  * What an `upto` settlement moved under this authorization, or undefined when the transaction did not
- * use it. The proof is the payer's own signed entry with the signed nonce, carried by the transaction
- * and consumed by the host: once that holds the authorization is spent, whatever shape the transaction
+ * use it. The proof is the signed nonce, consumed by the host: once that holds the authorization is spent, whatever shape the transaction
  * has (a direct `settle` call, a call through another contract, or a batch of several settlements).
  * The amount is read from the `upto_settled` events the signed settlement contract emitted for the
  * signed terms; only that contract can emit them. When no such event can be read, or several differ,
- * the largest candidate counts, and without any the whole cap counts: the budget never under-counts.
+ * the largest candidate counts. Without any, or when the transaction does not carry exactly one entry with
+ * the nonce (the host ignores a decoy listed beside the entry it used), the whole cap counts: the budget
+ * never under-counts.
  */
 export function uptoSettledAmount(
   transaction: rpc.Api.GetSuccessfulTransactionResponse,
   intent: Pick<SpendIntent, "payer" | "nonce" | "maxAmount">,
 ): bigint | undefined {
-  const entry = consumedAuthorization(transaction, intent.payer, intent.nonce);
-  if (entry === undefined) return undefined;
+  if (!consumedNonceIn(transaction, intent.payer, intent.nonce)) return undefined;
+  const [entry, ...others] = authorizationEntriesIn(transaction.envelopeXdr, intent.payer, intent.nonce);
+  if (entry === undefined || others.length > 0) return intent.maxAmount;
   const call = decodeContractCall(entry.rootInvocation());
   const [argument] = call?.args ?? [];
   const terms = argument === undefined ? undefined : termsFromScVal(argument);

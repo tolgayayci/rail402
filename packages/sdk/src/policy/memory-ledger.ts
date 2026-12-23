@@ -32,8 +32,7 @@ export class MemorySpendLedger implements SpendLedger {
 
   window(spec: WindowSpec, now = Date.now()): BudgetWindow {
     validateSpec(spec);
-    const open = this.openWindow(spec);
-    const plan = planWindow(open, spec, now);
+    const plan = planWindow(this.latestWindow(spec), spec, now);
     if (plan.action === "use") return plan.window;
     if (plan.end !== undefined) this.windows.set(plan.end.id, { ...plan.end, endedAt: now });
     return this.create(spec, now);
@@ -41,8 +40,9 @@ export class MemorySpendLedger implements SpendLedger {
 
   startWindow(spec: WindowSpec, now = Date.now()): BudgetWindow {
     validateSpec(spec);
-    const open = this.openWindow(spec);
-    if (open !== undefined) this.windows.set(open.id, { ...open, endedAt: now });
+    const open = this.latestWindow(spec);
+    if (open !== undefined && open.endedAt === undefined)
+      this.windows.set(open.id, { ...open, endedAt: now });
     return this.create(spec, now);
   }
 
@@ -145,7 +145,9 @@ export class MemorySpendLedger implements SpendLedger {
 
   release(id: string, reason: ReleaseReason, now = Date.now()): boolean {
     const current = this.reservations.get(id);
-    if (reason === "forced" && current?.state === "settled" && current.verified) return false;
+    // A settlement confirmed on chain is final, and one counted as unprovable is not a false claim.
+    if (reason !== "forced" && current?.unprovable === true) return false;
+    if (current?.state === "settled" && current.verified) return false;
     return this.update(id, RELEASE_FROM[reason], now, {
       state: "released",
       releaseReason: reason,
@@ -228,18 +230,20 @@ export class MemorySpendLedger implements SpendLedger {
     });
   }
 
-  private openWindow(spec: WindowSpec): BudgetWindow | undefined {
+  /** The window of the spec's name that started last. */
+  private latestWindow(spec: WindowSpec): BudgetWindow | undefined {
+    let latest: BudgetWindow | undefined;
     for (const window of this.windows.values()) {
       if (
-        window.endedAt === undefined &&
         window.network === spec.network &&
         window.payer === spec.payer &&
-        window.name === spec.name
+        window.name === spec.name &&
+        (latest === undefined || window.startedAt >= latest.startedAt)
       ) {
-        return window;
+        latest = window;
       }
     }
-    return undefined;
+    return latest;
   }
 
   private create(spec: WindowSpec, now: number): BudgetWindow {

@@ -127,7 +127,7 @@ describe("codes and exit statuses", () => {
       egress_destination_not_allowed: EXIT.refused,
       listing_not_payable: EXIT.refused,
       mcp_input_required_unsupported: EXIT.refused,
-      payment_rejected: EXIT.rejected,
+      payment_rejected: EXIT.paid,
       payment_resource_failed: EXIT.paid,
       payment_settlement_unconfirmed: EXIT.paid,
       payment_redirect_after_payment: EXIT.paid,
@@ -150,8 +150,8 @@ describe("codes and exit statuses", () => {
   it("lets the paid value of an error decide first", () => {
     const paid = (value: Paid) =>
       exitStatusFor({ code: "cli_internal_error", paid: value, retryable: false });
-    expect([paid("none"), paid("not_settled"), paid("settled"), paid("unknown")]).toEqual([1, 4, 5, 5]);
-    expect(defaultPaid.payment_rejected).toBe("not_settled");
+    expect([paid("none"), paid("settled"), paid("unknown")]).toEqual([1, 5, 5]);
+    expect(defaultPaid.payment_rejected).toBe("unknown");
   });
 });
 
@@ -187,50 +187,21 @@ describe("failures", () => {
     });
   });
 
-  it("says whether running the command again, with a new payment, can succeed", () => {
-    const refused = (code?: string) =>
-      failureFrom(
+  it("never invites a new payment after a refusal, whatever code the seller passed on", () => {
+    for (const code of [
+      "settle_exact_stellar_channel_unavailable",
+      "settlement_pending",
+      "made_up",
+      undefined,
+    ]) {
+      const failure = failureFrom(
         paymentError("payment_rejected", {
           details: { upstream: { reason: "refused", ...(code === undefined ? {} : { code }) } },
         }),
         true,
       );
-    // A new payment can pass, as the facilitator's table says: busy channels, limits, budgets.
-    for (const code of [
-      "settle_exact_stellar_channel_unavailable",
-      "settle_upto_stellar_channel_unavailable",
-      "settle_exact_stellar_payer_rate_limited",
-      "settle_upto_stellar_caller_budget_exhausted",
-      "unexpected_settle_error",
-    ]) {
-      expect(refused(code), code).toMatchObject({ retryable: true, paid: "not_settled" });
-      expect(exitStatusFor(refused(code)), code).toBe(EXIT.rejected);
-    }
-    // The request must change, the facilitator calls the payment final, or no code a table knows: the
-    // seller's text never makes a refusal more retryable than the facilitator's table.
-    for (const code of [
-      "settle_exact_stellar_transaction_expired",
-      "settle_upto_stellar_transaction_expired",
-      "invalid_exact_stellar_payload_missing_payer_signature",
-      "invalid_exact_stellar_signature_expiration_too_far",
-      "something_the_seller_made_up",
-      undefined,
-    ]) {
-      expect(refused(code), String(code)).toMatchObject({ retryable: false, paid: "not_settled" });
-    }
-    // The refused payment may still settle: never retryable, and its money is unknown. Upstream
-    // facilitators answer a DUPLICATE send (bytes already queued) with submission_failed too.
-    for (const code of [
-      "settlement_pending",
-      "settle_exact_stellar_transaction_submission_failed",
-      "settle_upto_stellar_transaction_submission_failed",
-      "settle_exact_stellar_transaction_failed",
-      "settle_exact_stellar_settlement_in_progress",
-      "settle_upto_stellar_settlement_in_progress",
-      "settle_exact_stellar_idempotency_conflict",
-    ]) {
-      expect(refused(code), code).toMatchObject({ retryable: false, paid: "unknown" });
-      expect(exitStatusFor(refused(code)), code).toBe(EXIT.paid);
+      expect(failure, String(code)).toMatchObject({ retryable: false, paid: "unknown" });
+      expect(exitStatusFor(failure), String(code)).toBe(EXIT.paid);
     }
   });
 
@@ -249,11 +220,15 @@ describe("failures", () => {
       );
       return { stderr, status };
     };
-    const relayed = printed("settle_exact_stellar_transaction_submission_failed");
-    expect(relayed.stderr).not.toContain("Nothing moved");
-    expect(relayed.stderr).toContain("paid: unknown");
-    expect(relayed.status).toBe(EXIT.paid);
-    expect(printed("settle_exact_stellar_channel_unavailable").stderr).toContain("Nothing moved");
+    for (const code of [
+      "settle_exact_stellar_transaction_submission_failed",
+      "settle_exact_stellar_channel_unavailable",
+    ]) {
+      const relayed = printed(code);
+      expect(relayed.stderr, code).not.toContain("Nothing moved");
+      expect(relayed.stderr, code).toContain("paid: unknown");
+      expect(relayed.status, code).toBe(EXIT.paid);
+    }
   });
 
   it("reports an egress stage, a timeout, and redacts internal errors", () => {

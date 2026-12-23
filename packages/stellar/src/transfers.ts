@@ -97,7 +97,8 @@ export type FoundTransfer = TransferEvent & { readonly transaction: string; read
 const PAGE = 200;
 
 /**
- * Every `transfer` of `asset` sent by `from` in the ledger range, from the RPC's event store.
+ * Every transfer of `asset` sent by `from` in the ledger range, from the RPC's event store. A classic
+ * asset paid to its own issuer is a `burn` event, and is reported as a transfer to the issuer.
  * `"out_of_range"` when the start of the range is older than the RPC's retention window: absence can
  * only be proven for ledgers the RPC still holds, and pruned ledgers never come back. A range that
  * ends after the RPC's latest ledger throws a `RangeError` instead: those ledgers are not closed (or
@@ -122,6 +123,7 @@ export async function findTransfers(
   const transferSymbol = nativeToScVal("transfer", { type: "symbol" }).toXDR("base64");
   const fromAddress = nativeToScVal(query.from, { type: "address" }).toXDR("base64");
   // SAC events carry a fourth topic (the asset name); custom SEP-41 tokens carry three.
+  const burnSymbol = nativeToScVal("burn", { type: "symbol" }).toXDR("base64");
   const filters: rpc.Api.EventFilter[] = [
     {
       type: "contract",
@@ -129,6 +131,7 @@ export async function findTransfers(
       topics: [
         [transferSymbol, fromAddress, "*"],
         [transferSymbol, fromAddress, "*", "*"],
+        [burnSymbol, fromAddress, "*"],
       ],
     },
   ];
@@ -142,6 +145,12 @@ export async function findTransfers(
     limit: PAGE,
   });
   for (;;) {
+    // Another node than the one asked for its health may answer; one that is behind proves no absence.
+    if (response.latestLedger < query.endLedger) {
+      throw new RangeError(
+        `the RPC has not ingested ledger ${String(query.endLedger)} yet (latest ${String(response.latestLedger)})`,
+      );
+    }
     let beyond = false;
     for (const event of response.events) {
       if (event.ledger > query.endLedger) {
@@ -152,12 +161,33 @@ export async function findTransfers(
       seen.add(event.id);
       const contract = event.contractId?.contractId();
       if (contract === undefined) continue;
-      const transfer = transferOf(contract, event.topic, event.value);
+      const transfer =
+        transferOf(contract, event.topic, event.value) ?? issuerPaymentOf(contract, event.topic, event.value);
       if (transfer?.from !== query.from) continue;
       found.push({ ...transfer, transaction: event.txHash, ledger: event.ledger });
     }
     if (beyond || response.events.length < PAGE) return found;
     response = await server.getEvents({ filters, cursor: response.cursor, limit: PAGE });
+  }
+}
+
+/** A Stellar Asset Contract's `burn` as the transfer to the asset's issuer that caused it. */
+function issuerPaymentOf(
+  contract: string,
+  topics: readonly xdr.ScVal[],
+  data: xdr.ScVal,
+): TransferEvent | undefined {
+  const [name, from, asset] = topics;
+  if (topics.length !== 3 || name === undefined || from === undefined || asset === undefined)
+    return undefined;
+  try {
+    if (scValToNative(name) !== "burn" || data.switch() !== xdr.ScValType.scvI128()) return undefined;
+    const issuer = /^[A-Za-z0-9]{1,12}:(G[A-Z2-7]{55})$/.exec(String(scValToNative(asset)))?.[1];
+    if (issuer === undefined) return undefined;
+    const sender = Address.fromScAddress(from.address()).toString();
+    return { contract, from: sender, to: issuer, amount: scValToNative(data) as bigint };
+  } catch {
+    return undefined;
   }
 }
 

@@ -134,9 +134,9 @@ const errorShape = z
     reason: z.string().min(1).max(MAX_REASON_LENGTH),
     retryable: z.boolean(),
     paid: z
-      .enum(["none", "not_settled", "settled", "unknown"])
+      .enum(["none", "settled", "unknown"])
       .describe(
-        "none: nothing was signed or sent. not_settled: signed and sent, the seller reported no settlement. settled: money moved. unknown: money may have moved; retry only with the same idempotencyKey.",
+        "none: nothing was signed or sent. settled: money moved. unknown: a payment was sent and money may have moved, also when the seller says it was refused; retry only with the same idempotencyKey.",
       ),
     details: z.record(z.string(), z.unknown()).optional(),
   })

@@ -23,7 +23,7 @@ which test covers it.
 
 {/* generated:begin codes */}
 
-185 codes in 7 groups.
+186 codes in 7 groups.
 
 ## HTTP transport
 
@@ -73,6 +73,7 @@ Returned by `/verify` in `invalidReason` (with `isValid: false`) and by `/settle
 | `unexpected_verify_error`                                     | 500         | yes       | Verification failed because of an unexpected internal error.                                                                                                          |
 | `unexpected_settle_error`                                     | 500         | yes       | Settlement failed because of an unexpected internal error.                                                                                                            |
 | `settlement_pending`                                          | 503         | yes       | The settlement transaction was submitted but is not yet confirmed; reconcile the returned transaction hash before retrying.                                           |
+| `duplicate_settlement`                                        | 409         | no        | This payment was already settled and its success was already returned; it pays for one response only.                                                                 |
 | `unsupported_scheme`                                          | 400         | no        | The payment scheme is not supported by this facilitator.                                                                                                              |
 | `network_mismatch`                                            | 400         | no        | The payload's accepted network differs from the payment requirements.                                                                                                 |
 | `verification_failed`                                         | 400         | no        | The payment failed verification.                                                                                                                                      |
@@ -267,10 +268,10 @@ The SDK (`@rail402.dev/sdk`), the seller helpers, the MCP server (`rail402-mcp`)
 their own codes on the caller's side. The service never returns them. They share the fields above and add two:
 
 - **Paid** says whether money may have moved when the code was raised: `none` (nothing was signed, or the
-  signed payment never reached the seller), `not_settled` (the seller or facilitator refused the payment),
-  `settled` (the payment settled, then the resource failed) or `unknown` (a payment was sent and its outcome is
-  not known yet; the budget keeps it pending until it is proven on chain or its authorization expires). The
-  value on an error is authoritative; the table shows the default.
+  signed payment never reached the seller), `settled` (the payment settled, then the resource failed) or
+  `unknown` (a payment was sent and its outcome is not known yet, also when the seller says it was refused; the
+  budget keeps it pending until it is proven on chain or its authorization expires). The value on an error is
+  authoritative; the table shows the default.
 - **CLI exit** is the exit status `rail402` uses when it reports the code. See the
   [CLI reference](/agents/cli#exit-statuses).
 
@@ -285,78 +286,65 @@ For client codes, `retryable` means that making the same call again can succeed.
 payment each time it runs, so this differs from a facilitator's `retryable`, which says whether resending the
 same signed payment can succeed.
 
-A payment the seller or its facilitator refused is `payment_rejected`. Its `retryable` and `paid` come from the
-facilitator's code the seller passed on (`details.upstream.code`), through one table, `refusalOutcomes` in
-`@rail402.dev/sdk`. The SDK's `PaymentError`, the rail402-mcp tool error and the CLI's error object carry the
-same values:
+A payment the seller or its facilitator refused is `payment_rejected`. It is always `paid: "unknown"` and never
+retryable, and the CLI exits 5. The refusal reaches the buyer as the seller relays it, and the seller holds a
+signed payment that can still settle until its authorization expires, so no code it passes on proves that the
+money did not move. That code is in `details.upstream.code`, for your logs. The budget keeps the payment pending
+until the chain proves its outcome: once its authorization has expired unused, the amount is released.
 
-- A refusal after which the payment may still settle, or may already have moved funds, is `paid: "unknown"`,
-  never retryable, and exits 5: `settlement_pending`, `settle_exact_stellar_transaction_failed` (also sent when
-  a facilitator could not confirm the transaction in time), `settle_*_stellar_transaction_submission_failed`
-  (also sent when the network already holds the same transaction), `settle_*_stellar_settlement_in_progress`,
-  `settle_*_stellar_idempotency_conflict` and `settle_upto_stellar_settled_elsewhere`. So are the causes an
-  `exact` transaction can fail with on chain without ending the payer's authorization, since the network
-  rolls the failure back, nonce included, and anyone who holds the payment can still land it until the
-  authorization expires: `insufficient_funds`, `invalid_transaction_state`, and
-  `invalid_exact_stellar_payload_` with `invalid_signature`, `smart_account_rejected`, `account_missing`,
-  `payer_trustline_missing`, `recipient_trustline_missing`, `trustline_not_authorized`, `token_rejected` or
-  `unauthorized_invocation`. The budget keeps the payment pending until the chain proves its outcome.
-- Every other code of the `exact` and `upto` facilitator tables keeps the facilitator's `retryable` with
-  `paid: "not_settled"`: a busy channel, a rate limit or a spent fee budget is retryable; a malformed
-  payment or an expired settlement transaction is not. The code is the seller's text, so it never
-  makes a refusal more retryable than the facilitator's table.
-- A code neither table has, or none, is `retryable: false` with `paid: "not_settled"`.
+To try again safely, repeat the call with the same idempotency key: it pays again only after the first payment is
+proven unused.
 
 A JSON-RPC error of rail402-mcp carries the same fields in its `data`, with `paid: "none"`.
 
 {/* generated:begin client-codes */}
 
-140 codes in 15 groups.
+141 codes in 15 groups.
 
 ## Buyer payments
 
-Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryable`, `paid` and `details`. For these codes, retryable means that making the same call again, which signs a new payment, can succeed; for `payment_rejected`, `retryable` and `paid` follow the facilitator's code, as Refused payments above explains. Returned by the rail402-mcp tools as `isError: true` with `structuredContent.error` carrying the same fields. Printed by the rail402 command line in the `error` object of its JSON output, with the exit status shown. Defined in `paymentCodes` (`@rail402.dev/sdk`).
+Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryable`, `paid` and `details`. For these codes, retryable means that making the same call again, which signs a new payment, can succeed; a `payment_rejected` is never retryable and always `paid: unknown`, as Refused payments above explains. Returned by the rail402-mcp tools as `isError: true` with `structuredContent.error` carrying the same fields. Printed by the rail402 command line in the `error` object of its JSON output, with the exit status shown. Defined in `paymentCodes` (`@rail402.dev/sdk`).
 
-| Code                                         | HTTP status | Retryable | Paid          | CLI exit | Default reason                                                                                                                                                           |
-| -------------------------------------------- | ----------- | --------- | ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `payment_cap_required`                       | 400         | no        | `none`        | 2        | Every payment needs a per-call spending cap (maxAmount).                                                                                                                 |
-| `payment_cap_invalid`                        | 400         | no        | `none`        | 2        | The spending cap is malformed, has more decimals than its asset, or names an asset outside the spending policy.                                                          |
-| `payment_policy_invalid`                     | 400         | no        | `none`        | 2        | The spending policy or buyer configuration is invalid.                                                                                                                   |
-| `payment_request_invalid`                    | 400         | no        | `none`        | 2        | The request to pay for is malformed: a header outside the allowlist, a body the method cannot carry, or an invalid path parameter.                                       |
-| `payment_signer_unavailable`                 | 503         | no        | `none`        | 2        | No signing key is configured, so payments are disabled; search and quotes still work.                                                                                    |
-| `payment_network_not_permitted`              | 403         | no        | `none`        | 3        | The payment is for a network other than the one this buyer is configured for.                                                                                            |
-| `payment_asset_not_permitted`                | 403         | no        | `none`        | 3        | The payment asset is not in the spending policy, or differs from the cap's asset.                                                                                        |
-| `payment_scheme_not_permitted`               | 403         | no        | `none`        | 3        | The payment scheme is not enabled in the spending policy.                                                                                                                |
-| `payment_recipient_not_permitted`            | 403         | no        | `none`        | 3        | The recipient is invalid, is the payer itself, or is excluded by the policy's recipient allow or deny list.                                                              |
-| `payment_amount_not_permitted`               | 403         | no        | `none`        | 3        | The payment amount must be a positive integer number of base units that fits an i128.                                                                                    |
-| `payment_per_call_cap_exceeded`              | 402         | no        | `none`        | 3        | The price is higher than the per-call spending cap.                                                                                                                      |
-| `payment_session_cap_exceeded`               | 402         | no        | `none`        | 3        | Paying would exceed the session budget (spent plus pending plus this payment).                                                                                           |
-| `payment_session_expired`                    | 403         | no        | `none`        | 3        | The budget session has ended and does not renew; start a new session to pay again.                                                                                       |
-| `payment_authorization_window_not_permitted` | 403         | no        | `none`        | 3        | The authorization would stay valid for longer than the spending policy allows.                                                                                           |
-| `payment_authorization_rejected`             | 403         | no        | `none`        | 3        | The signing guard refused the authorization: it does not match the payment this call selected.                                                                           |
-| `payment_fees_not_sponsored`                 | 402         | no        | `none`        | 3        | Stellar payments require the seller's facilitator to sponsor fees (areFeesSponsored).                                                                                    |
-| `payment_facilitator_not_permitted`          | 403         | no        | `none`        | 3        | The upto option's settlement authority (extra.facilitatorAddress) is missing, is the payer or the recipient, or is not among the spending policy's allowed facilitators. |
-| `payment_requirements_invalid`               | 502         | no        | `none`        | 3        | The seller's payment requirements are missing, malformed, too large or not x402 version 2.                                                                               |
-| `payment_no_acceptable_option`               | 402         | no        | `none`        | 3        | None of the seller's payment options is acceptable under the spending policy.                                                                                            |
-| `payment_listing_mismatch`                   | 409         | no        | `none`        | 3        | The live payment requirements do not match the Bazaar listing (recipient or price).                                                                                      |
-| `payment_listing_required`                   | 403         | no        | `none`        | 3        | The spending policy only pays resources selected from a Bazaar listing.                                                                                                  |
-| `payment_insufficient_funds`                 | 402         | no        | `none`        | 3        | The payer's balance is lower than the price.                                                                                                                             |
-| `payment_payer_trustline_missing`            | 402         | no        | `none`        | 3        | The payer has no authorized trustline for the payment asset.                                                                                                             |
-| `payment_recipient_cannot_receive`           | 402         | no        | `none`        | 3        | The recipient cannot receive the payment asset (no authorized trustline).                                                                                                |
-| `payment_simulation_failed`                  | 502         | yes       | `none`        | 6        | Building or simulating the payment failed; nothing reached the seller.                                                                                                   |
-| `payment_signing_failed`                     | 500         | no        | `none`        | 3        | The key or wallet failed to sign the authorization; the reserved budget was released.                                                                                    |
-| `payment_rejected`                           | 402         | no        | `not_settled` | 4        | The seller or its facilitator refused the signed payment; it did not settle.                                                                                             |
-| `payment_settlement_unconfirmed`             | 502         | no        | `unknown`     | 5        | The signed payment was sent but its settlement could not be confirmed; check the budget before retrying.                                                                 |
-| `payment_resource_failed`                    | 502         | no        | `settled`     | 5        | The payment settled, but the resource answered with an error.                                                                                                            |
-| `payment_redirect_after_payment`             | 502         | no        | `unknown`     | 5        | The paid request was answered with a redirect, which is never followed with a payment attached.                                                                          |
-| `payment_in_progress`                        | 409         | yes       | `unknown`     | 5        | A call with this idempotency key is still running; wait, then retry to read its result.                                                                                  |
-| `payment_confirmation_declined`              | 403         | no        | `none`        | 3        | The payment was not confirmed, so nothing was signed.                                                                                                                    |
-| `payment_confirmation_unavailable`           | 403         | no        | `none`        | 3        | The payment needs a confirmation that cannot be asked for here (no terminal or no elicitation support); nothing was signed.                                              |
-| `payment_ledger_unavailable`                 | 503         | yes       | `none`        | 6        | The budget ledger cannot be opened or stays locked; payments are disabled until it is available.                                                                         |
+| Code                                         | HTTP status | Retryable | Paid      | CLI exit | Default reason                                                                                                                                                           |
+| -------------------------------------------- | ----------- | --------- | --------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `payment_cap_required`                       | 400         | no        | `none`    | 2        | Every payment needs a per-call spending cap (maxAmount).                                                                                                                 |
+| `payment_cap_invalid`                        | 400         | no        | `none`    | 2        | The spending cap is malformed, has more decimals than its asset, or names an asset outside the spending policy.                                                          |
+| `payment_policy_invalid`                     | 400         | no        | `none`    | 2        | The spending policy or buyer configuration is invalid.                                                                                                                   |
+| `payment_request_invalid`                    | 400         | no        | `none`    | 2        | The request to pay for is malformed: a header outside the allowlist, a body the method cannot carry, or an invalid path parameter.                                       |
+| `payment_signer_unavailable`                 | 503         | no        | `none`    | 2        | No signing key is configured, so payments are disabled; search and quotes still work.                                                                                    |
+| `payment_network_not_permitted`              | 403         | no        | `none`    | 3        | The payment is for a network other than the one this buyer is configured for.                                                                                            |
+| `payment_asset_not_permitted`                | 403         | no        | `none`    | 3        | The payment asset is not in the spending policy, or differs from the cap's asset.                                                                                        |
+| `payment_scheme_not_permitted`               | 403         | no        | `none`    | 3        | The payment scheme is not enabled in the spending policy.                                                                                                                |
+| `payment_recipient_not_permitted`            | 403         | no        | `none`    | 3        | The recipient is invalid, is the payer itself, or is excluded by the policy's recipient allow or deny list.                                                              |
+| `payment_amount_not_permitted`               | 403         | no        | `none`    | 3        | The payment amount must be a positive integer number of base units that fits an i128.                                                                                    |
+| `payment_per_call_cap_exceeded`              | 402         | no        | `none`    | 3        | The price is higher than the per-call spending cap.                                                                                                                      |
+| `payment_session_cap_exceeded`               | 402         | no        | `none`    | 3        | Paying would exceed the session budget (spent plus pending plus this payment).                                                                                           |
+| `payment_session_expired`                    | 403         | no        | `none`    | 3        | The budget session has ended and does not renew; start a new session to pay again.                                                                                       |
+| `payment_authorization_window_not_permitted` | 403         | no        | `none`    | 3        | The authorization would stay valid for longer than the spending policy allows.                                                                                           |
+| `payment_authorization_rejected`             | 403         | no        | `none`    | 3        | The signing guard refused the authorization: it does not match the payment this call selected.                                                                           |
+| `payment_fees_not_sponsored`                 | 402         | no        | `none`    | 3        | Stellar payments require the seller's facilitator to sponsor fees (areFeesSponsored).                                                                                    |
+| `payment_facilitator_not_permitted`          | 403         | no        | `none`    | 3        | The upto option's settlement authority (extra.facilitatorAddress) is missing, is the payer or the recipient, or is not among the spending policy's allowed facilitators. |
+| `payment_requirements_invalid`               | 502         | no        | `none`    | 3        | The seller's payment requirements are missing, malformed, too large or not x402 version 2.                                                                               |
+| `payment_no_acceptable_option`               | 402         | no        | `none`    | 3        | None of the seller's payment options is acceptable under the spending policy.                                                                                            |
+| `payment_listing_mismatch`                   | 409         | no        | `none`    | 3        | The live payment requirements do not match the Bazaar listing (recipient or price).                                                                                      |
+| `payment_listing_required`                   | 403         | no        | `none`    | 3        | The spending policy only pays resources selected from a Bazaar listing.                                                                                                  |
+| `payment_insufficient_funds`                 | 402         | no        | `none`    | 3        | The payer's balance is lower than the price.                                                                                                                             |
+| `payment_payer_trustline_missing`            | 402         | no        | `none`    | 3        | The payer has no authorized trustline for the payment asset.                                                                                                             |
+| `payment_recipient_cannot_receive`           | 402         | no        | `none`    | 3        | The recipient cannot receive the payment asset (no authorized trustline).                                                                                                |
+| `payment_simulation_failed`                  | 502         | yes       | `none`    | 6        | Building or simulating the payment failed; nothing reached the seller.                                                                                                   |
+| `payment_signing_failed`                     | 500         | no        | `none`    | 3        | The key or wallet failed to sign the authorization; the reserved budget was released.                                                                                    |
+| `payment_rejected`                           | 402         | no        | `unknown` | 5        | The seller reported the signed payment as refused. It can still settle until its authorization expires; the budget keeps it pending until the chain proves its outcome.  |
+| `payment_settlement_unconfirmed`             | 502         | no        | `unknown` | 5        | The signed payment was sent but its settlement could not be confirmed; check the budget before retrying.                                                                 |
+| `payment_resource_failed`                    | 502         | no        | `settled` | 5        | The payment settled, but the resource answered with an error.                                                                                                            |
+| `payment_redirect_after_payment`             | 502         | no        | `unknown` | 5        | The paid request was answered with a redirect, which is never followed with a payment attached.                                                                          |
+| `payment_in_progress`                        | 409         | yes       | `unknown` | 5        | A call with this idempotency key is still running; wait, then retry to read its result.                                                                                  |
+| `payment_confirmation_declined`              | 403         | no        | `none`    | 3        | The payment was not confirmed, so nothing was signed.                                                                                                                    |
+| `payment_confirmation_unavailable`           | 403         | no        | `none`    | 3        | The payment needs a confirmation that cannot be asked for here (no terminal or no elicitation support); nothing was signed.                                              |
+| `payment_ledger_unavailable`                 | 503         | yes       | `none`    | 6        | The budget ledger cannot be opened or stays locked; payments are disabled until it is available.                                                                         |
 
 ## Buyer discovery
 
-Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryable`, `paid` and `details`. For these codes, retryable means that making the same call again, which signs a new payment, can succeed; for `payment_rejected`, `retryable` and `paid` follow the facilitator's code, as Refused payments above explains. Returned by the rail402-mcp tools as `isError: true` with `structuredContent.error` carrying the same fields. Printed by the rail402 command line in the `error` object of its JSON output, with the exit status shown. Defined in `discoveryClientCodes` (`@rail402.dev/sdk`).
+Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryable`, `paid` and `details`. For these codes, retryable means that making the same call again, which signs a new payment, can succeed; a `payment_rejected` is never retryable and always `paid: unknown`, as Refused payments above explains. Returned by the rail402-mcp tools as `isError: true` with `structuredContent.error` carrying the same fields. Printed by the rail402 command line in the `error` object of its JSON output, with the exit status shown. Defined in `discoveryClientCodes` (`@rail402.dev/sdk`).
 
 | Code                    | HTTP status | Retryable | Paid   | CLI exit | Default reason                                                                                                             |
 | ----------------------- | ----------- | --------- | ------ | -------- | -------------------------------------------------------------------------------------------------------------------------- |
@@ -367,7 +355,7 @@ Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryab
 
 ## Paid MCP tools
 
-Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryable`, `paid` and `details`. For these codes, retryable means that making the same call again, which signs a new payment, can succeed; for `payment_rejected`, `retryable` and `paid` follow the facilitator's code, as Refused payments above explains. Returned by the rail402-mcp tools as `isError: true` with `structuredContent.error` carrying the same fields. Printed by the rail402 command line in the `error` object of its JSON output, with the exit status shown. Defined in `mcpTargetCodes` (`@rail402.dev/sdk`).
+Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryable`, `paid` and `details`. For these codes, retryable means that making the same call again, which signs a new payment, can succeed; a `payment_rejected` is never retryable and always `paid: unknown`, as Refused payments above explains. Returned by the rail402-mcp tools as `isError: true` with `structuredContent.error` carrying the same fields. Printed by the rail402 command line in the `error` object of its JSON output, with the exit status shown. Defined in `mcpTargetCodes` (`@rail402.dev/sdk`).
 
 | Code                             | HTTP status | Retryable | Paid   | CLI exit | Default reason                                                                        |
 | -------------------------------- | ----------- | --------- | ------ | -------- | ------------------------------------------------------------------------------------- |
@@ -378,7 +366,7 @@ Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryab
 
 ## Stellar RPC and transactions
 
-Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryable`, `paid` and `details`. For these codes, retryable means that making the same call again, which signs a new payment, can succeed; for `payment_rejected`, `retryable` and `paid` follow the facilitator's code, as Refused payments above explains. Returned by the rail402-mcp tools as `isError: true` with `structuredContent.error` carrying the same fields. Printed by the rail402 command line in the `error` object of its JSON output, with the exit status shown. Defined in `networkCodes` (`@rail402.dev/sdk`).
+Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryable`, `paid` and `details`. For these codes, retryable means that making the same call again, which signs a new payment, can succeed; a `payment_rejected` is never retryable and always `paid: unknown`, as Refused payments above explains. Returned by the rail402-mcp tools as `isError: true` with `structuredContent.error` carrying the same fields. Printed by the rail402 command line in the `error` object of its JSON output, with the exit status shown. Defined in `networkCodes` (`@rail402.dev/sdk`).
 
 | Code                       | HTTP status | Retryable | Paid   | CLI exit | Default reason                                                                                     |
 | -------------------------- | ----------- | --------- | ------ | -------- | -------------------------------------------------------------------------------------------------- |
@@ -389,7 +377,7 @@ Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryab
 
 ## Outbound requests (SSRF and egress)
 
-Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryable`, `paid` and `details`. For these codes, retryable means that making the same call again, which signs a new payment, can succeed; for `payment_rejected`, `retryable` and `paid` follow the facilitator's code, as Refused payments above explains. Returned by the rail402-mcp tools as `isError: true` with `structuredContent.error` carrying the same fields. Printed by the rail402 command line in the `error` object of its JSON output, with the exit status shown. Defined in `egressCodes` (`@rail402.dev/safe-fetch`).
+Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryable`, `paid` and `details`. For these codes, retryable means that making the same call again, which signs a new payment, can succeed; a `payment_rejected` is never retryable and always `paid: unknown`, as Refused payments above explains. Returned by the rail402-mcp tools as `isError: true` with `structuredContent.error` carrying the same fields. Printed by the rail402 command line in the `error` object of its JSON output, with the exit status shown. Defined in `egressCodes` (`@rail402.dev/safe-fetch`).
 
 | Code                             | HTTP status | Retryable | Paid   | CLI exit | Default reason                                                                                      |
 | -------------------------------- | ----------- | --------- | ------ | -------- | --------------------------------------------------------------------------------------------------- |
@@ -408,7 +396,7 @@ Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryab
 
 ## Signing keys
 
-Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryable`, `paid` and `details`. For these codes, retryable means that making the same call again, which signs a new payment, can succeed; for `payment_rejected`, `retryable` and `paid` follow the facilitator's code, as Refused payments above explains. Returned by the rail402-mcp tools as `isError: true` with `structuredContent.error` carrying the same fields. Printed by the rail402 command line in the `error` object of its JSON output, with the exit status shown. Defined in `keyCodes` (`@rail402.dev/sdk`).
+Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryable`, `paid` and `details`. For these codes, retryable means that making the same call again, which signs a new payment, can succeed; a `payment_rejected` is never retryable and always `paid: unknown`, as Refused payments above explains. Returned by the rail402-mcp tools as `isError: true` with `structuredContent.error` carrying the same fields. Printed by the rail402 command line in the `error` object of its JSON output, with the exit status shown. Defined in `keyCodes` (`@rail402.dev/sdk`).
 
 | Code                   | HTTP status | Retryable | Paid   | CLI exit | Default reason                                                                                                 |
 | ---------------------- | ----------- | --------- | ------ | -------- | -------------------------------------------------------------------------------------------------------------- |
@@ -421,7 +409,7 @@ Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryab
 
 ## Account setup
 
-Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryable`, `paid` and `details`. For these codes, retryable means that making the same call again, which signs a new payment, can succeed; for `payment_rejected`, `retryable` and `paid` follow the facilitator's code, as Refused payments above explains. Returned by the rail402-mcp tools as `isError: true` with `structuredContent.error` carrying the same fields. Printed by the rail402 command line in the `error` object of its JSON output, with the exit status shown. Defined in `accountCodes` (`@rail402.dev/sdk`).
+Thrown by `@rail402.dev/sdk` as a `PaymentError` with `code`, `reason`, `retryable`, `paid` and `details`. For these codes, retryable means that making the same call again, which signs a new payment, can succeed; a `payment_rejected` is never retryable and always `paid: unknown`, as Refused payments above explains. Returned by the rail402-mcp tools as `isError: true` with `structuredContent.error` carrying the same fields. Printed by the rail402 command line in the `error` object of its JSON output, with the exit status shown. Defined in `accountCodes` (`@rail402.dev/sdk`).
 
 | Code                       | HTTP status | Retryable | Paid   | CLI exit | Default reason                                                                    |
 | -------------------------- | ----------- | --------- | ------ | -------- | --------------------------------------------------------------------------------- |
@@ -443,6 +431,7 @@ Thrown by `@rail402.dev/sdk/seller` as a `SellerError` when a route or tool decl
 | `seller_endpoint_invalid`            | 400         | no        | -    | 2        | The MCP endpoint must be an absolute https URL (http is accepted on testnet only) without credentials or a fragment.      |
 | `seller_asset_unreadable`            | 502         | yes       | -    | 6        | The asset's decimals could not be read from the network: it is not a readable token, or the RPC failed.                   |
 | `seller_settlement_repeat`           | 409         | no        | -    | 2        | This payment was already settled and served once; a repeated payment signature is not served again.                       |
+| `seller_payment_in_progress`         | 409         | no        | -    | 2        | Another request with this payment is being served; this copy was refused before any work.                                 |
 | `seller_asset_not_receivable`        | 400         | no        | -    | 2        | payTo cannot receive the payment asset now: it has no authorized trustline for it.                                        |
 | `seller_facilitator_unsupported`     | 400         | no        | -    | 2        | The facilitator does not advertise this scheme and network with sponsored fees, or does not support the bazaar extension. |
 | `seller_origin_unreachable`          | 502         | yes       | -    | 6        | The resource could not be reached for an unpaid request.                                                                  |
@@ -579,6 +568,6 @@ The 2 codes that neither produces, and why:
 | `explorer_internal_error` | The Explorer's catch-all for an exception no route expected; every failure a test or run provokes (a bad parameter or cursor, a busy lookup, an unavailable index, a rate limit) answers with its own code. |
 | `method_not_allowed`      | Part of the shared HTTP set; the service does not return it. A method a route does not serve is answered like an unknown route, with `not_found` (rejection audit case `unknown-route`).                    |
 
-Registered since this record was made, not yet measured: `key_signup_account_refused`, `key_signup_account_too_new`, `key_signup_cancelled`, `key_signup_closed`, `key_signup_limit_reached`, `key_signup_provider_failed`, `key_signup_state_invalid`, `key_signup_too_soon`.
+Registered since this record was made, not yet measured: `duplicate_settlement`, `key_signup_account_refused`, `key_signup_account_too_new`, `key_signup_cancelled`, `key_signup_closed`, `key_signup_limit_reached`, `key_signup_provider_failed`, `key_signup_state_invalid`, `key_signup_too_soon`, `seller_payment_in_progress`.
 
 {/* generated:end */}

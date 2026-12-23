@@ -6,7 +6,7 @@ import { concatBytes } from "../bytes.ts";
 import { isPaymentError, paymentError, type PaymentError } from "../codes.ts";
 import { emit } from "../events.ts";
 import type { Money } from "../money.ts";
-import { sanitizeJson, sanitizeText, untrustedReason } from "../redact.ts";
+import { sanitizeJson, sanitizeLine, sanitizeText, untrustedReason } from "../redact.ts";
 import {
   asPaymentError,
   chooseOption,
@@ -477,7 +477,8 @@ export async function quoteHttp(
  * truncated instead of failing the call.
  */
 export async function readOutcome(response: Response): Promise<HttpOutcome> {
-  const contentType = response.headers.get("content-type");
+  const declared = response.headers.get("content-type");
+  const contentType = declared === null ? null : sanitizeLine(declared, 200);
   const { head, bytes, complete } = await drain(response, INLINE_BODY_BYTES);
   const truncated = !complete || bytes > INLINE_BODY_BYTES;
   const base = { kind: "http" as const, status: response.status, contentType, bytes, truncated };

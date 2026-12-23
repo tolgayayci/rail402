@@ -1,7 +1,7 @@
 import { ExactStellarScheme } from "@x402/stellar/exact/client";
 import { StrKey, type rpc } from "@stellar/stellar-sdk";
 import {
-  consumedAuthorization,
+  consumedNonceIn,
   decodeSacTransferArgs,
   inspectExactTransaction,
   networkPassphrase,
@@ -86,8 +86,7 @@ export function exactScheme(): StellarSchemeAdapter {
 
 /**
  * What an `exact` settlement moved under this authorization, or undefined when the transaction did not
- * use it: the transaction must carry the payer's entry with the signed nonce and the host must have
- * consumed that nonce. The entry is then exactly the signed `transfer(payer, recipient, amount)` with
+ * use it: the host must have consumed the signed nonce in it. The payer's entry is then exactly the signed `transfer(payer, recipient, amount)` with
  * nothing beneath it, so the amount moved, whether the transfer was the transaction's own call or was
  * made from inside another contract. A transfer of the same amount made with another authorization
  * proves nothing.
@@ -96,7 +95,5 @@ export function exactSettledAmount(
   transaction: rpc.Api.GetSuccessfulTransactionResponse,
   intent: Pick<SpendIntent, "payer" | "nonce" | "maxAmount">,
 ): bigint | undefined {
-  return consumedAuthorization(transaction, intent.payer, intent.nonce) === undefined
-    ? undefined
-    : intent.maxAmount;
+  return consumedNonceIn(transaction, intent.payer, intent.nonce) ? intent.maxAmount : undefined;
 }

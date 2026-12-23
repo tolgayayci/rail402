@@ -147,7 +147,11 @@ export interface WindowUsage {
  * another process already reconciled it).
  */
 export interface SpendLedger {
-  /** The window that applies now: the open one, a renewed one, or a new one. */
+  /**
+   * The window that applies now: the open one, a renewed one, or a new one. A window ended with `endWindow`
+   * is not reopened: `payment_session_expired` until `startWindow`. An expired one renews only when both it
+   * and the spec say so.
+   */
   window(spec: WindowSpec, now?: number): BudgetWindow;
   /** Ends any open window of this name and starts a new one with the spec's caps. */
   startWindow(spec: WindowSpec, now?: number): BudgetWindow;
@@ -210,14 +214,21 @@ export const UNFINISHED_STATES: readonly ReservationState[] = [
   "unresolved",
 ];
 
-/** What `window()` must do with the currently open window, if any. */
+/** What `window()` must do with the latest window of its name, if any. */
 export type WindowPlan =
   | { readonly action: "use"; readonly window: BudgetWindow }
   | { readonly action: "create"; readonly end: BudgetWindow | undefined };
 
-export function planWindow(open: BudgetWindow | undefined, spec: WindowSpec, now: number): WindowPlan {
+export function planWindow(latest: BudgetWindow | undefined, spec: WindowSpec, now: number): WindowPlan {
+  if (latest?.endedAt !== undefined) {
+    // Ended by its owner (a renewal always leaves a newer window): only `startWindow` opens the next one.
+    throw paymentError("payment_session_expired", {
+      reason: `The budget session "${spec.name}" was ended at ${new Date(latest.endedAt).toISOString()}; start it again to pay.`,
+    });
+  }
+  const open = latest;
   if (open !== undefined && now < open.expiresAt) return { action: "use", window: open };
-  if (open !== undefined && !open.autoRenew) {
+  if (open !== undefined && !(open.autoRenew && spec.autoRenew)) {
     throw paymentError("payment_session_expired", {
       reason: `The budget session "${spec.name}" ended at ${new Date(open.expiresAt).toISOString()} and does not renew.`,
     });

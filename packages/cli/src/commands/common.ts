@@ -89,7 +89,7 @@ export function confirmationQuestion(intent: SignIntent): string {
     `Confirm a payment on ${intent.network} (real funds):`,
     `  amount:   ${amount} [${intent.asset.contract}]`,
     `  to:       ${intent.payTo}`,
-    `  resource: ${sanitizeLine(intent.resource, 300)}`,
+    `  resource: ${sanitizeLine(intent.resource, intent.resource.length)}`,
     ...(intent.listingId === null ? [] : [`  listing:  ${sanitizeLine(intent.listingId, 100)}`]),
     ...(intent.facilitator === null ? [] : [`  settled by: ${intent.facilitator} (upto authority)`]),
     `  session:  ${sanitizeLine(intent.session.name, 64)}`,

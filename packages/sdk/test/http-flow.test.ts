@@ -39,11 +39,11 @@ const cap = { amount: "0.05" };
 const SETTLE_REFUSALS = [
   ["settlement_pending", false, "unknown"],
   ["settle_exact_stellar_settlement_in_progress", false, "unknown"],
-  ["settle_exact_stellar_channel_unavailable", true, "not_settled"],
+  ["settle_exact_stellar_channel_unavailable", false, "unknown"],
   ["settle_exact_stellar_transaction_submission_failed", false, "unknown"],
-  ["settle_exact_stellar_transaction_expired", false, "not_settled"],
+  ["settle_exact_stellar_transaction_expired", false, "unknown"],
   ["invalid_exact_stellar_payload_invalid_signature", false, "unknown"],
-  ["invalid_exact_stellar_payload_wrong_amount", false, "not_settled"],
+  ["invalid_exact_stellar_payload_wrong_amount", false, "unknown"],
 ] as const;
 
 async function refusal(promise: Promise<unknown>): Promise<PaymentError> {
@@ -576,7 +576,7 @@ describe("HTTP payment flow", () => {
     const error = await refusal(
       payHttp(await context(), { kind: "http", url: `${seller.url}/numeric-reject` }, { maxAmount: cap }),
     );
-    expect(error).toMatchObject({ code: "payment_rejected", paid: "not_settled" });
+    expect(error).toMatchObject({ code: "payment_rejected", paid: "unknown" });
     expect(error.details).toMatchObject({ upstream: { reason: "42" } });
   });
 
@@ -617,12 +617,12 @@ describe("HTTP payment flow", () => {
     });
   });
 
-  it("reports a refused payment as not settled and keeps its budget pending", async () => {
+  it("reports a refused payment as unknown and keeps its budget pending", async () => {
     const ctx = await context();
     const error = await refusal(
       payHttp(ctx, { kind: "http", url: `${seller.url}/reject` }, { maxAmount: cap }),
     );
-    expect(error).toMatchObject({ code: "payment_rejected", paid: "not_settled" });
+    expect(error).toMatchObject({ code: "payment_rejected", paid: "unknown" });
     expect(error.details).toMatchObject({ upstream: { reason: "invalid_exact_stellar_payload_signature" } });
     const budget = budgetSnapshot(ctx.ledger, ctx.spec as NonNullable<FlowContext["spec"]>, ctx.policy);
     expect(budget.assets[0]).toMatchObject({ spent: "0", pending: "0.001" });

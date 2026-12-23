@@ -303,7 +303,7 @@ describe("pay_and_call", () => {
       }),
       { code: "payment_per_call_cap_exceeded", paid: "none", retryable: false, details: { price: "0.9" } },
     ],
-    [paymentError("payment_rejected"), { code: "payment_rejected", paid: "not_settled" }],
+    [paymentError("payment_rejected"), { code: "payment_rejected", paid: "unknown" }],
     [
       paymentError("payment_settlement_unconfirmed", { callId: "c-1" }),
       { code: "payment_settlement_unconfirmed", paid: "unknown", details: { callId: "c-1" } },

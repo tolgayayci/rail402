@@ -10,8 +10,8 @@ import { redact, sanitizeText } from "./redact.ts";
  * validated, size-bounded and time-bounded, and every request is scoped to the buyer's network.
  */
 
-/** Largest discovery answer read. */
-export const MAX_DISCOVERY_RESPONSE_BYTES = 2 * 1_024 * 1_024;
+/** Largest discovery answer read; the Bazaar sends pages of up to 3.5 MiB. */
+export const MAX_DISCOVERY_RESPONSE_BYTES = 4 * 1_024 * 1_024;
 export const DISCOVERY_TIMEOUT_MS = 10_000;
 /** Most results one search page asks for, and most items one list page asks for. */
 export const MAX_SEARCH_LIMIT = 50;

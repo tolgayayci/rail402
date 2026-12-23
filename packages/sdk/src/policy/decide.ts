@@ -14,6 +14,7 @@ import {
 import { paymentError, type AgentCode, type PaymentError } from "../codes.ts";
 import { parseAtomic, toDecimal } from "../money.ts";
 import type { SpendIntent, StellarSchemeAdapter } from "../schemes/adapter.ts";
+import { sanitizeLine } from "../redact.ts";
 import { facilitatorRefusal } from "./facilitator.ts";
 import {
   describeCap,
@@ -399,6 +400,14 @@ export function selectOption(options: readonly PaymentRequirements[], context: O
   throw noAcceptableOption(verdicts, context);
 }
 
+/** Most refused options listed in an error. */
+const MAX_OFFERED = 20;
+
+/** A seller's text in an error's details. */
+function sellerField(value: unknown): string {
+  return sanitizeLine(String(value), 120);
+}
+
 function noAcceptableOption(verdicts: readonly OptionVerdict[], context: OptionContext): PaymentError {
   const [only] = verdicts;
   if (verdicts.length === 1 && only?.refused !== undefined) {
@@ -406,15 +415,16 @@ function noAcceptableOption(verdicts: readonly OptionVerdict[], context: OptionC
   }
   return paymentError("payment_no_acceptable_option", {
     details: {
-      offered: verdicts.map(({ option, refused }) => {
+      ...(verdicts.length > MAX_OFFERED ? { more: verdicts.length - MAX_OFFERED } : {}),
+      offered: verdicts.slice(0, MAX_OFFERED).map(({ option, refused }) => {
         const asset = policyAsset(context.policy, option.asset);
         const atomic = parseAtomic(option.amount);
         return {
-          scheme: option.scheme,
-          network: option.network,
-          asset: asset?.symbol ?? option.asset,
+          scheme: sellerField(option.scheme),
+          network: sellerField(option.network),
+          asset: asset?.symbol ?? sellerField(option.asset),
           amount: asset !== undefined && atomic !== undefined ? toDecimal(atomic, asset.decimals) : null,
-          payTo: option.payTo,
+          payTo: sellerField(option.payTo),
           refused: refused?.code ?? null,
         };
       }),

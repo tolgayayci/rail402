@@ -198,6 +198,30 @@ describe.each(ledgers)("%s spend ledger", (_name, open) => {
     ledger.close();
   });
 
+  it("does not reopen a window that was ended, whatever the caller's settings, until it is started", () => {
+    const ledger = open();
+    const spec = windowSpec(Keypair.random().publicKey());
+    ledger.reserve(spec, request(100n), T0);
+    ledger.endWindow(ledger.window(spec, T0).id, T0 + 1);
+    expect(() => ledger.reserve(spec, request(1n), T0 + 2)).toThrow(
+      expect.objectContaining({ code: "payment_session_expired" }) as Error,
+    );
+    expect(() => ledger.reserve(spec, request(1n), T0 + 2 * HOUR)).toThrow(
+      expect.objectContaining({ code: "payment_session_expired" }) as Error,
+    );
+    const started = ledger.startWindow(spec, T0 + 3);
+    expect(ledger.window(spec, T0 + 4).id).toBe(started.id);
+  });
+
+  it("does not renew a window that was started not to renew", () => {
+    const ledger = open();
+    const spec = windowSpec(Keypair.random().publicKey());
+    ledger.startWindow({ ...spec, autoRenew: false }, T0);
+    expect(() => ledger.window(spec, T0 + HOUR)).toThrow(
+      expect.objectContaining({ code: "payment_session_expired" }) as Error,
+    );
+  });
+
   it("keeps idempotency keys unique per window and frees a key only when nothing was signed", () => {
     const ledger = open();
     const spec = windowSpec(Keypair.random().publicKey());

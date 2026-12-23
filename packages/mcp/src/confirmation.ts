@@ -10,6 +10,9 @@ import type { SignIntent } from "@rail402.dev/sdk/browser";
  * and budget window, at most the same amount) is signed. Nothing here imports a Node module.
  */
 
+/** Longest resource a confirmation shows, always whole; a longer one is not asked about. */
+export const MAX_SHOWN_RESOURCE = 2_000;
+
 /** The parts of a sign intent a confirmation binds to. */
 export interface ConfirmedIntent {
   readonly network: string;
@@ -132,7 +135,7 @@ export function confirmationMessage(intent: SignIntent): string {
     `Confirm a payment on ${intent.network}${intent.network === "stellar:pubnet" ? " (real funds)" : ""}.`,
     `Amount: ${amount}, token ${intent.asset.contract}.`,
     `To: ${intent.payTo}.`,
-    `For: ${sanitizeLine(intent.resource, 300)}.`,
+    `For: ${sanitizeLine(intent.resource, MAX_SHOWN_RESOURCE)}.`,
     ...(intent.listingId === null ? [] : [`Listing: ${sanitizeLine(intent.listingId, 100)}.`]),
     ...(intent.facilitator === null ? [] : [`Settlement authority: ${intent.facilitator}.`]),
     `Budget session: ${sanitizeLine(intent.session.name, 64)}.`,

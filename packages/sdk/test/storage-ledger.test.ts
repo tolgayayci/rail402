@@ -186,6 +186,18 @@ describe("storage spend ledger", () => {
     expect(ledger.corrupt).toBe(false);
   });
 
+  it("keeps the key of a payment that was resolved only just now, however old its window is", () => {
+    const store = memoryStore();
+    const payer = Keypair.random().publicKey();
+    const ledger = new StorageSpendLedger(store, { prefix: "p" });
+    const row = ledger.reserve(windowSpec(payer), request(10n, { idempotencyKey: "order-1" }), T0);
+    ledger.markSigned(row.id, { nonce: 1n, expirationLedger: 2, signedAtLedger: 1 }, T0);
+    ledger.endWindow(ledger.window(windowSpec(payer), T0).id, T0 + HOUR);
+    const late = T0 + HOUR + 2 * STORAGE_LEDGER_RETENTION_MS;
+    ledger.settle(row.id, { transaction: "ab".repeat(32), settledAmount: 10n, verified: true }, late);
+    expect(ledger.findIdempotencyKey(TESTNET, payer, "order-1")?.state).toBe("settled");
+  });
+
   it("drops ended windows whose payments are resolved once the retention has passed", () => {
     const store = memoryStore();
     const payer = Keypair.random().publicKey();
@@ -200,7 +212,7 @@ describe("storage spend ledger", () => {
     ledger.endWindow(first.id, T0 + HOUR);
     ledger.endWindow(other.id, T0 + HOUR);
 
-    ledger.window(spec, T0 + HOUR + STORAGE_LEDGER_RETENTION_MS - 1);
+    ledger.startWindow(spec, T0 + HOUR + STORAGE_LEDGER_RETENTION_MS - 1);
     expect(ledger.listWindows(TESTNET, payer).map((window) => window.id)).toContain(first.id);
     ledger.window(spec, T0 + HOUR + STORAGE_LEDGER_RETENTION_MS + HOUR);
     const left = ledger.listWindows(TESTNET, payer).map((window) => window.id);

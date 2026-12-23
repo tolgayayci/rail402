@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { paymentError, type CallResult, type PayOptions, type PaymentTarget } from "@rail402.dev/sdk";
 import { COMMANDS, EXIT } from "@rail402.dev/cli";
+import { hitText } from "../src/commands/discovery.ts";
 import {
   LISTING_ID,
   TX_HASH,
@@ -307,7 +308,7 @@ describe("pay", () => {
     expect(result.stdout).toContain('"temperature": 21');
   });
 
-  it("exits 5 when a payment may have moved money, and 4 when it was refused", async () => {
+  it("exits 5 when a payment may have moved money, a refused one included", async () => {
     const unconfirmed = fakeBuyer({
       pay: () => Promise.reject(paymentError("payment_settlement_unconfirmed", { callId: "call-9" })),
     });
@@ -324,9 +325,7 @@ describe("pay", () => {
     );
 
     const rejected = fakeBuyer({ pay: () => Promise.reject(paymentError("payment_rejected")) });
-    expect((await run(["pay", "https://api.example/x", "--max", "0.01"], rejected)).status).toBe(
-      EXIT.rejected,
-    );
+    expect((await run(["pay", "https://api.example/x", "--max", "0.01"], rejected)).status).toBe(EXIT.paid);
 
     const unknownReceipt = paidResult();
     const pending: CallResult = {
@@ -395,6 +394,28 @@ describe("purchase", () => {
       call: { pathParams: { city: "Ankara" } },
     });
     expect(result.json().result).toMatchObject({ chosen: { listingId: second.listingId } });
+  });
+
+  it("takes a listing id, not a position, for --pick with --yes", async () => {
+    const buyer = fakeBuyer();
+    const result = await run(
+      ["purchase", "weather", "--max", "0.01", "--pick", "2", "--yes", "--json"],
+      buyer,
+    );
+    expect(result.status).toBe(EXIT.usage);
+    expect(result.json().error?.["reason"]).toContain("listing id");
+    expect(buyer.calls).toEqual([]);
+  });
+
+  it("names the contract of a token outside the policy, and shows the price that could be paid", () => {
+    const first = hit();
+    const price = first.prices[0];
+    if (price === undefined) throw new Error("the listing has a price");
+    const imitation = `C${"B".repeat(55)}`;
+    const other = { ...price, asset: "USDC", assetContract: imitation, withinPolicy: false };
+    expect(hitText({ ...first, prices: [other] }, 1)).toContain(`USDC (token ${imitation})`);
+    const both = hitText({ ...first, prices: [other, { ...price, withinPolicy: true }] }, 1);
+    expect(both).not.toContain(imitation);
   });
 
   it("refuses a pick that is not among the results", async () => {

@@ -486,6 +486,12 @@ export function clientKey(address: string): string {
     .join(":")}::/64`;
 }
 
+/** The network a client's address belongs to: an IPv4 address, or the /48 one IPv6 subscriber holds. */
+export function networkKey(client: string): string {
+  if (!client.endsWith("::/64")) return client;
+  return `${client.slice(0, -5).split(":").slice(0, 3).join(":")}::/48`;
+}
+
 /** Per-client sliding-window limits, holding at most `maxClients` clients (oldest dropped first). */
 export class ClientLimiter {
   private readonly clients = new Map<string, RateLimiter>();

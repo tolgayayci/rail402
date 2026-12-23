@@ -447,6 +447,30 @@ describe("hosted limits", () => {
     await handler.close();
   });
 
+  it("leaves budget for others when one network uses up its share", async () => {
+    const handler = await createHostedHandler(
+      config(bazaar.url, { upstreamPerMinute: 16, perClientPerMinute: 1 }),
+    );
+    const call = {
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "search_stellar_resources", arguments: { query: "weather" } },
+    };
+    const statuses: number[] = [];
+    // One /48 holds many /64 networks, each with a limit of its own.
+    for (const subnet of [1, 2, 3, 4]) {
+      const answered = await post(handler, call, {}, `2001:db8:1:${String(subnet)}::1`);
+      statuses.push(answered.status);
+      await answered.text();
+    }
+    expect(statuses).toEqual([200, 200, 503, 503]);
+    const other = await post(handler, call, {}, "2001:db8:2:1::1");
+    expect(other.status).toBe(200);
+    await other.text();
+    await handler.close();
+  });
+
   it("warns when a proxy forwards requests and TRUSTED_PROXY_HOPS is 0", async () => {
     const warnings: string[] = [];
     const logger = { ...silentLogger, warn: (message: string) => warnings.push(message) };

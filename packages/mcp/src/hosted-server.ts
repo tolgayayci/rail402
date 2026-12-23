@@ -14,6 +14,7 @@ import {
   HOSTED_INSTRUCTIONS,
   HostedMetrics,
   clientKey,
+  networkKey,
   createHostedTools,
   forwardedClientId,
   hostedDiscovery,
@@ -89,7 +90,7 @@ function parsedBody(text: string): unknown {
  * The hosted endpoint's request handling, independent of the socket: path → network, method, Host,
  * per-client limit, body size, one message per request (a JSON-RPC batch is refused, so one request
  * is at most one tool call), the in-flight cap, the process-wide budget of tool calls (each at most one
- * Bazaar request), then the stateless MCP handler of that network.
+ * Bazaar request) and one network's share of it, then the stateless MCP handler of that network.
  */
 export async function createHostedHandler(
   config: HostedConfig,
@@ -99,6 +100,13 @@ export async function createHostedHandler(
   const metrics = new HostedMetrics();
   const limiter = new ClientLimiter(config.limits.perClientPerMinute, 10_000, options.now);
   const upstreamBudget = new RateLimiter(config.limits.upstreamPerMinute, 60_000, options.now);
+  // One network takes at most an eighth of the budget, so it cannot refuse tool calls to everyone else.
+  const { upstreamPerMinute, perClientPerMinute } = config.limits;
+  const networkBudget = new ClientLimiter(
+    Math.min(upstreamPerMinute, Math.max(perClientPerMinute, Math.ceil(upstreamPerMinute / 8))),
+    10_000,
+    options.now,
+  );
   let proxyWarned = false;
   const byPath = new Map<string, { network: StellarNetwork; handler: ReturnType<typeof createMcpHandler> }>();
   const tools = new Map<string, HostedTools>();
@@ -188,7 +196,7 @@ export async function createHostedHandler(
         typeof message === "object" &&
         message !== null &&
         (message as { method?: unknown }).method === "tools/call";
-      if (toolCall && !upstreamBudget.take()) {
+      if (toolCall && (!networkBudget.take(networkKey(client)) || !upstreamBudget.take())) {
         return refuse("upstream_budget", rpcRefusal(503, "rpc_upstream_budget", { "retry-after": "10" }));
       }
       const headers = new Headers(request.headers);
@@ -266,6 +274,7 @@ export async function startHostedServer(
   });
   server.headersTimeout = 10_000;
   server.requestTimeout = 30_000;
+  server.maxConnections = 1_024;
   const metricsServer: HttpServer = createServer((incoming, outgoing) => {
     if (incoming.url !== "/metrics" || incoming.method !== "GET") {
       outgoing.writeHead(404).end();

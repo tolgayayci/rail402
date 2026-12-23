@@ -288,6 +288,29 @@ describe("what a confirmation shows and binds", () => {
     expect(covers(approved, { ...upto, listingId: null })).toBe(false);
   });
 
+  it("keeps a declined call refused after another call's form approved the same payment", async () => {
+    const confirmation = createMcpConfirmation("first-per-session");
+    const { buyer, signedIn } = gatedBuyer(confirmation, () => intent().session);
+    const call = (approved: boolean) =>
+      confirmation.run({ canElicit: true, answer: { approved, intent: confirmedIntent(intent()) } }, () =>
+        buyer.pay({ kind: "http", url: "https://seller.example/weather" }, { maxAmount: { amount: "0.01" } }),
+      );
+    await call(true);
+    expect(signedIn).toHaveLength(1);
+    await expect(call(false)).rejects.toMatchObject({ code: "payment_confirmation_declined" });
+    expect(signedIn).toHaveLength(1);
+  });
+
+  it("shows a long resource whole, and refuses one too long to show", () => {
+    const resource = `https://seller.example/weather?note=${"a".repeat(1_000)}&to=other`;
+    expect(confirmationMessage({ ...intent(), resource })).toContain(resource);
+    const confirmation = createMcpConfirmation("every");
+    const huge = { ...intent(), resource: `https://seller.example/${"a".repeat(2_000)}` };
+    expect(() =>
+      confirmation.run({ canElicit: true }, () => Promise.resolve(confirmation.confirm?.(huge))),
+    ).toThrow(expect.objectContaining({ code: "payment_confirmation_unavailable" }) as Error);
+  });
+
   it("shows untrusted fields on one line, without line breaks, controls or bidi overrides", () => {
     const message = confirmationMessage({
       ...intent(),

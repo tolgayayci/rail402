@@ -8,7 +8,13 @@ import { I128_MAX } from "@rail402.dev/stellar";
 import { effectiveCap, policyAsset, type EffectiveCap } from "../policy/policy.ts";
 import { upstreamMessage, type FlowContext } from "./common.ts";
 import { feesSponsored } from "../schemes/adapter.ts";
+import { sanitizeLine, untrustedReason } from "../redact.ts";
 import type { QuoteOption } from "./types.ts";
+
+/** A seller's text in one field of a quote. */
+function field(value: string): string {
+  return sanitizeLine(value, 120);
+}
 
 type Judged = {
   readonly options: QuoteOption[];
@@ -72,13 +78,13 @@ function judge(
     const atomic = parseAtomic(option.amount);
     return {
       index,
-      scheme: option.scheme,
-      network: option.network,
-      asset: decimals === undefined ? option.asset : (known?.symbol ?? option.asset),
-      assetContract: option.asset,
+      scheme: field(option.scheme),
+      network: field(option.network),
+      asset: decimals === undefined ? field(option.asset) : (known?.symbol ?? option.asset),
+      assetContract: field(option.asset),
       amount: atomic !== undefined && decimals !== undefined ? toDecimal(atomic, decimals) : null,
-      atomic: option.amount,
-      payTo: option.payTo,
+      atomic: field(option.amount),
+      payTo: field(option.payTo),
       maxTimeoutSeconds: option.maxTimeoutSeconds,
       feesSponsored: feesSponsored(option),
       acceptable: verdict.refused === undefined,
@@ -87,7 +93,7 @@ function judge(
           ? null
           : {
               code: verdict.refused.code,
-              reason: verdict.refused.reason ?? agentCodes[verdict.refused.code].reason,
+              reason: untrustedReason(verdict.refused.reason ?? agentCodes[verdict.refused.code].reason, 500),
             },
     };
   });

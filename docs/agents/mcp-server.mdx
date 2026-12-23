@@ -115,10 +115,9 @@ before the tool answers. `get_budget` shows the `schemes` in force, the pinned `
 
 A refusal is a tool result with `isError: true` and
 `structuredContent: { ok: false, error: { code, reason, retryable, paid, details? } }`. `paid` tells the
-agent whether money may have moved (`none`, `not_settled`, `settled`, `unknown`). `retryable` says whether
-the same call, which signs a new payment, can succeed. For a refused payment (`payment_rejected`) both come
-from the facilitator's code the seller passed on, exactly as in the SDK and the CLI: a refusal after which the
-payment may still settle is `paid: "unknown"` and never retryable. See
+agent whether money may have moved (`none`, `settled`, `unknown`). `retryable` says whether the same call, which
+signs a new payment, can succeed. A refused payment (`payment_rejected`) is always `paid: "unknown"` and never
+retryable, because the seller still holds the signed payment. See
 [refused payments](/reference/error-codes#refused-payments).
 
 The tool descriptions tell the agent to retry anything but `none` only with the same `idempotencyKey`. Such a

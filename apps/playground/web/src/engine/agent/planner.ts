@@ -283,7 +283,7 @@ async function toolFailure(context: RunContext, output: Record<string, unknown>)
     await reportTransaction(context, receipt.transaction);
   }
   return {
-    status: paid === "none" || paid === "not_settled" || paid === undefined ? "refused" : "error",
+    status: paid === "none" || paid === undefined || code === "payment_rejected" ? "refused" : "error",
     code,
     reason,
   };

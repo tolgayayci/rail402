@@ -12,6 +12,7 @@
 import {
   Asset,
   Keypair,
+  Networks,
   Operation,
   StrKey,
   Transaction,
@@ -58,7 +59,9 @@ const FALLBACK_FEE = 1_000;
 const MAX_FEE = 100_000;
 /** Setup transactions expire this soon after they are built. */
 const SETUP_TIMEOUT_SECONDS = 60;
-const POLL_ATTEMPTS = 30;
+const PUBLIC_PASSPHRASE: string = Networks.PUBLIC;
+/** One second apart: past the transaction's own time bound, so its absence can be proven. */
+const POLL_ATTEMPTS = SETUP_TIMEOUT_SECONDS + 15;
 
 type SetupFailure = "account_trustline_failed" | "account_funding_failed";
 
@@ -167,16 +170,28 @@ export function addTrustline(chain: AccountChain, signer: SetupSigner, asset: As
 
 /**
  * Buys `amount` (a decimal) of `asset` with XLM on the network's exchange, paid to the account
- * itself, spending at most what it holds above `keep` stroops. Returns the transaction hash.
+ * itself, spending at most `maxSpend` stroops of what it holds above `keep`. On pubnet `maxSpend` is
+ * required: without it an empty order book could take the whole balance. Returns the transaction hash.
  */
 export async function buyAsset(
   chain: AccountChain,
   signer: SetupSigner,
-  purchase: { readonly asset: Asset; readonly amount: string; readonly keep?: bigint },
+  purchase: {
+    readonly asset: Asset;
+    readonly amount: string;
+    readonly keep?: bigint;
+    readonly maxSpend?: bigint;
+  },
 ): Promise<string> {
   const keep = purchase.keep ?? DEFAULT_XLM_KEPT;
   if (purchase.asset.isNative()) {
     throw paymentError("account_funding_failed", { reason: "XLM cannot be bought with XLM." });
+  }
+  const { maxSpend } = purchase;
+  if (maxSpend === undefined ? chain.passphrase === PUBLIC_PASSPHRASE : maxSpend <= 0n) {
+    throw paymentError("account_funding_failed", {
+      reason: "Buying an asset on pubnet needs maxSpend: the most XLM it may cost, above 0.",
+    });
   }
   const xlm = await nativeBalance(chain, signer.address);
   if (xlm === undefined) throw paymentError("account_not_found");
@@ -191,7 +206,10 @@ export async function buyAsset(
     [
       Operation.pathPaymentStrictReceive({
         sendAsset: Asset.native(),
-        sendMax: toDecimal(xlm - keep, XLM_DECIMALS),
+        sendMax: toDecimal(
+          maxSpend !== undefined && maxSpend < xlm - keep ? maxSpend : xlm - keep,
+          XLM_DECIMALS,
+        ),
         destination: signer.address,
         destAsset: purchase.asset,
         destAmount: purchase.amount,
@@ -204,7 +222,9 @@ export async function buyAsset(
 
 /**
  * Builds a classic transaction from the signer's account, has it signed, submits it and waits for
- * its outcome. Returns the hash once it succeeded; `failure` carries the result code otherwise.
+ * its outcome. Returns the hash once it succeeded; `failure` carries the result code otherwise. When the
+ * transaction may have been sent and its outcome cannot be read, `failure` says so with the hash and is not
+ * retryable: a second transaction could do the same thing twice.
  */
 export async function submitClassic(
   chain: AccountChain,
@@ -229,38 +249,51 @@ export async function submitClassic(
     });
   }
   const signed = await signBuilt(chain, signer, transaction, failure);
+  const hash = signed.hash().toString("hex");
   let sent;
   try {
     sent = await chain.server.sendTransaction(signed);
   } catch {
-    throw paymentError("rpc_unavailable", {
-      reason: "The transaction could not be submitted to the Stellar RPC.",
-    });
+    // The RPC may have taken it before the answer was lost: its hash tells.
   }
-  if (sent.status === "TRY_AGAIN_LATER") {
+  if (sent?.status === "TRY_AGAIN_LATER") {
     throw paymentError("rpc_unavailable", { reason: "The RPC asked to retry the transaction later." });
   }
-  if (sent.status !== "PENDING" && sent.status !== "DUPLICATE") {
+  if (sent !== undefined && sent.status !== "PENDING" && sent.status !== "DUPLICATE") {
     throw paymentError(failure, { details: { result: resultCode(sent.errorResult) } });
   }
   let final;
   try {
-    final = await chain.server.pollTransaction(sent.hash, { attempts: POLL_ATTEMPTS });
+    final = await chain.server.pollTransaction(hash, { attempts: POLL_ATTEMPTS });
   } catch {
-    throw paymentError("rpc_unavailable", { reason: "The transaction's outcome could not be read." });
+    throw unknownOutcome(failure, hash);
+  }
+  if (
+    final.status === rpc.Api.GetTransactionStatus.NOT_FOUND &&
+    !(final.latestLedgerCloseTime > Number(signed.timeBounds?.maxTime ?? Infinity))
+  ) {
+    throw unknownOutcome(failure, hash);
   }
   if (final.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
     throw paymentError(failure, {
       details: {
-        transaction: sent.hash,
-        status: final.status,
+        transaction: hash,
+        status: final.status === rpc.Api.GetTransactionStatus.NOT_FOUND ? "EXPIRED" : final.status,
         ...(final.status === rpc.Api.GetTransactionStatus.FAILED
           ? { result: resultCode(final.resultXdr) }
           : {}),
       },
     });
   }
-  return sent.hash;
+  return hash;
+}
+
+function unknownOutcome(failure: SetupFailure, hash: string): PaymentError {
+  return paymentError(failure, {
+    reason:
+      "The transaction was sent, but its outcome could not be read; look up its hash (details.transaction) before trying again.",
+    details: { transaction: hash, status: "UNKNOWN" },
+  });
 }
 
 /**
@@ -309,6 +342,8 @@ export interface SetupScope {
   readonly asset: Asset;
   /** The most of the asset one purchase may receive, as a decimal; purchases are refused without it. */
   readonly maxBuy?: string;
+  /** The most XLM one purchase may offer, in stroops; required for purchases on pubnet. */
+  readonly maxSpend?: bigint;
 }
 
 /** The limit `changeTrust` sets when none is given: the largest amount, so the trustline is not capped. */
@@ -319,7 +354,7 @@ const DEFAULT_TRUST_LIMIT = "922337203685.4775807";
  * builds, for `scope.asset`: from the key's own account, on `passphrase`, with one operation and a fee
  * of at most 100,000 stroops, which is either a `changeTrust` adding that asset's trustline at the
  * default limit (never removing or capping one), or a `pathPaymentStrictReceive` from XLM to the
- * account itself, direct (no path), of at most `scope.maxBuy` of the asset. No operation may name
+ * account itself, direct (no path), of at most `scope.maxBuy` of the asset for at most `scope.maxSpend`. No operation may name
  * another source account. Anything else is refused before the key is used.
  */
 export function keySetupSigner(key: KeyHolder, passphrase: string, scope: SetupScope): SetupSigner {
@@ -330,7 +365,8 @@ export function keySetupSigner(key: KeyHolder, passphrase: string, scope: SetupS
         if (opts.networkPassphrase !== passphrase) throw new TypeError("another network");
         const parsed = TransactionBuilder.fromXDR(transactionXdr, passphrase);
         if (!(parsed instanceof Transaction)) throw new TypeError("fee bump");
-        if (!isOnboarding(parsed, key.address, scope)) throw new TypeError("not an onboarding transaction");
+        if (!isOnboarding(parsed, key.address, scope, passphrase))
+          throw new TypeError("not an onboarding transaction");
         parsed.sign(Keypair.fromSecret(key.exportSecret()));
         return Promise.resolve({ signedTxXdr: parsed.toXDR() });
       } catch {
@@ -344,7 +380,12 @@ export function keySetupSigner(key: KeyHolder, passphrase: string, scope: SetupS
   };
 }
 
-function isOnboarding(transaction: Transaction, address: string, scope: SetupScope): boolean {
+function isOnboarding(
+  transaction: Transaction,
+  address: string,
+  scope: SetupScope,
+  passphrase: string,
+): boolean {
   if (transaction.source !== address || transaction.operations.length !== 1) return false;
   if (BigInt(transaction.fee) > BigInt(MAX_FEE)) return false;
   const [operation] = transaction.operations;
@@ -364,7 +405,10 @@ function isOnboarding(transaction: Transaction, address: string, scope: SetupSco
       operation.sendAsset.isNative() &&
       operation.destAsset.equals(scope.asset) &&
       operation.path.length === 0 &&
-      atMost(operation.destAmount, scope.maxBuy)
+      atMost(operation.destAmount, scope.maxBuy) &&
+      (scope.maxSpend === undefined
+        ? passphrase !== PUBLIC_PASSPHRASE
+        : atMost(operation.sendMax, toDecimal(scope.maxSpend, XLM_DECIMALS)))
     );
   }
   return false;

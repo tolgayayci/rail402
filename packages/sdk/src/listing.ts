@@ -3,10 +3,10 @@ import { utf8Length } from "./bytes.ts";
 import type { StellarNetwork } from "@rail402.dev/stellar";
 import { paymentError } from "./codes.ts";
 import { listingOn, type DiscoveryItem } from "./discovery.ts";
-import { parseAtomic, toDecimal } from "./money.ts";
+import { isValidDecimals, parseAtomic, toDecimal } from "./money.ts";
 import type { ListingBinding } from "./policy/decide.ts";
 import { meetsTrust, policyAsset, type ResolvedPolicy, type Trust } from "./policy/policy.ts";
-import { sanitizeText } from "./redact.ts";
+import { sanitizeJson, sanitizeText } from "./redact.ts";
 import type { StellarSchemeAdapter } from "./schemes/adapter.ts";
 
 /** One payment option of a listing, priced in whole units where the decimals are known. */
@@ -80,6 +80,7 @@ export interface HitContext {
 }
 
 const MAX_DESCRIPTION = 1_000;
+const MAX_JSON_TEXT = 10_000;
 const MAX_TAGS = 16;
 const MAX_TAG = 64;
 
@@ -103,7 +104,9 @@ export function toHit(item: DiscoveryItem, context: HitContext): SearchHit {
     const facts = item.rail402.options[index];
     if (listing !== undefined && facts !== undefined && facts.listing !== listing.id) return;
     const known = policyAsset(policy, option.asset);
-    const decimals = known?.contract === option.asset ? known.decimals : (facts?.decimals ?? null);
+    // A token can declare any number; one it cannot be formatted with counts as unknown.
+    const listed = facts?.decimals !== undefined && isValidDecimals(facts.decimals) ? facts.decimals : null;
+    const decimals = known?.contract === option.asset ? known.decimals : listed;
     const atomic = parseAtomic(option.amount);
     const feesSponsored = option.extra?.["areFeesSponsored"] === true;
     const withinPolicy =
@@ -157,14 +160,18 @@ export function toHit(item: DiscoveryItem, context: HitContext): SearchHit {
       mimeType: item.mimeType === undefined ? null : sanitizeText(item.mimeType, 200),
     },
     input: {
-      schema:
-        type === "mcp" ? (input["inputSchema"] ?? null) : (record(bazaar["schema"])["properties"] ?? null),
-      example: type === "mcp" ? (input["example"] ?? null) : (input["queryParams"] ?? input["body"] ?? null),
+      schema: sellerJson(type === "mcp" ? input["inputSchema"] : record(bazaar["schema"])["properties"]),
+      example: sellerJson(type === "mcp" ? input["example"] : (input["queryParams"] ?? input["body"])),
       pathParams: routeParams(routeTemplate ?? pathOf(item.resource)),
     },
-    output: { example: output["example"] ?? null },
+    output: { example: sellerJson(output["example"]) },
     lastUpdated: item.lastUpdated,
   };
+}
+
+/** A seller's schema or example for an agent's context: invisible and control characters removed. */
+function sellerJson(value: unknown): unknown {
+  return sanitizeJson(value ?? null, MAX_JSON_TEXT);
 }
 
 /** Why a resource cannot be called, or null when it can. */

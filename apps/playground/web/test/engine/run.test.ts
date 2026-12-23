@@ -56,7 +56,7 @@ describe("coded errors", () => {
       code: "payment_rejected",
       reason: expect.any(String) as string,
       retryable: false,
-      details: { upstream: { code: "invalid_x" }, paid: "not_settled" },
+      details: { upstream: { code: "invalid_x" }, paid: "unknown" },
     });
     expect(codedError(new EgressError("egress_timeout", "response"))).toMatchObject({
       code: "egress_timeout",
@@ -93,7 +93,8 @@ describe("coded errors", () => {
     expect(refusalLayer(playgroundError("playground_wallet_missing"))).toBe("playground");
     expect(layerOfCode("invalid_exact_stellar_payload_nonce_already_used")).toBe("facilitator");
     expect(nothingPaid(paymentError("payment_settlement_unconfirmed"))).toBe(false);
-    expect(nothingPaid(paymentError("payment_rejected"))).toBe(true);
+    expect(nothingPaid(paymentError("payment_rejected"))).toBe(false);
+    expect(nothingPaid(paymentError("payment_session_expired"))).toBe(true);
   });
 });
 

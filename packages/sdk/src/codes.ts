@@ -3,18 +3,15 @@ import { Rail402Error, defineCodes, mergeCodes, type ErrorOptions } from "@rail4
 import { egressCodes } from "@rail402.dev/safe-fetch/codes";
 import type { Receipt } from "./flow/receipt.ts";
 import { redact, redactDeep } from "./redact.ts";
-import { refusalOutcome, upstreamCodeOf } from "./refusal.ts";
-
-export { refusalOutcome, refusalOutcomes, upstreamCodeOf, type RefusalOutcome } from "./refusal.ts";
 
 /**
  * Whether money may have moved when a call failed:
  * - `none`: nothing was signed, or nothing signed left this process towards a seller;
- * - `not_settled`: a signed payment was sent and the seller or facilitator refused it;
  * - `settled`: the payment settled, even though the call itself failed;
- * - `unknown`: a signed payment was sent and the outcome is not known; check the budget before retrying.
+ * - `unknown`: a signed payment was sent and the outcome is not known, also when the seller says it was
+ *   refused; check the budget before retrying.
  */
-export type Paid = "none" | "not_settled" | "settled" | "unknown";
+export type Paid = "none" | "settled" | "unknown";
 
 /** Refusals and failures of a buyer's payment flow. */
 export const paymentCodes = defineCodes({
@@ -155,7 +152,8 @@ export const paymentCodes = defineCodes({
   payment_rejected: {
     status: 402,
     retryable: false,
-    reason: "The seller or its facilitator refused the signed payment; it did not settle.",
+    reason:
+      "The seller reported the signed payment as refused. It can still settle until its authorization expires; the budget keeps it pending until the chain proves its outcome.",
   },
   payment_settlement_unconfirmed: {
     status: 502,
@@ -344,10 +342,9 @@ export const defaultPaid: Readonly<Record<AgentCode, Paid>> = Object.freeze(
 
 function defaultPaidOf(code: string): Paid {
   switch (code) {
-    case "payment_rejected":
-      return "not_settled";
     case "payment_resource_failed":
       return "settled";
+    case "payment_rejected":
     case "payment_settlement_unconfirmed":
     case "payment_redirect_after_payment":
     case "payment_in_progress":
@@ -374,8 +371,9 @@ export interface PaymentErrorOptions extends ErrorOptions {
  * message that quoted a secret or signed XDR never reaches the caller.
  *
  * A paying call signs a new payment each time it runs, so `retryable` never invites a second payment
- * while the first may still settle. For `payment_rejected` both `retryable` and `paid` come from the
- * facilitator's code the seller passed on (`details.upstream.code`), through `refusalOutcome`.
+ * while the first may still settle. A `payment_rejected` is always `paid: "unknown"` and never retryable,
+ * whatever code the seller passed on (`details.upstream.code`): the seller holds the signed payment, and its
+ * word cannot prove that it will not settle it.
  */
 export class PaymentError extends Rail402Error<AgentCode> {
   override readonly retryable: boolean;
@@ -384,16 +382,22 @@ export class PaymentError extends Rail402Error<AgentCode> {
   readonly receipt: Receipt | undefined;
 
   constructor(code: AgentCode, options: PaymentErrorOptions = {}) {
-    const details = options.details === undefined ? undefined : redactDeep(options.details);
+    const hash = options.details?.["transaction"];
+    const details =
+      options.details === undefined
+        ? undefined
+        : {
+            ...redactDeep(options.details),
+            // The hash of the payer's own transaction is how its outcome is looked up.
+            ...(typeof hash === "string" && /^[0-9a-f]{64}$/.test(hash) ? { transaction: hash } : {}),
+          };
     super(code, agentCodes[code], {
       reason: options.reason === undefined ? undefined : redact(options.reason),
       details,
       cause: options.cause,
     });
-    const own = { retryable: agentCodes[code].retryable, paid: options.paid ?? defaultPaid[code] };
-    const outcome = code === "payment_rejected" ? refusalOutcome(upstreamCodeOf(details), own) : own;
-    this.retryable = outcome.retryable;
-    this.paid = outcome.paid;
+    this.retryable = agentCodes[code].retryable;
+    this.paid = code === "payment_rejected" ? "unknown" : (options.paid ?? defaultPaid[code]);
     this.callId = options.callId;
     this.receipt = options.receipt;
   }

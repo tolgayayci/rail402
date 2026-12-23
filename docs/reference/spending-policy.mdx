@@ -143,12 +143,12 @@ After signing, the payload the client built is checked against what was signed (
 
 ### 5. After the payment is sent
 
-| Outcome                                                               | Code                             | `paid`        |
-| --------------------------------------------------------------------- | -------------------------------- | ------------- |
-| The seller or its facilitator refused the signed payment              | `payment_rejected`               | `not_settled` |
-| Settled, then the resource answered an HTTP error or an MCP `isError` | `payment_resource_failed`        | `settled`     |
-| Sent, but no settlement was reported or it could not be confirmed     | `payment_settlement_unconfirmed` | `unknown`     |
-| The paid request was answered with a redirect (never followed)        | `payment_redirect_after_payment` | `unknown`     |
+| Outcome                                                               | Code                             | `paid`    |
+| --------------------------------------------------------------------- | -------------------------------- | --------- |
+| The seller or its facilitator refused the signed payment              | `payment_rejected`               | `unknown` |
+| Settled, then the resource answered an HTTP error or an MCP `isError` | `payment_resource_failed`        | `settled` |
+| Sent, but no settlement was reported or it could not be confirmed     | `payment_settlement_unconfirmed` | `unknown` |
+| The paid request was answered with a redirect (never followed)        | `payment_redirect_after_payment` | `unknown` |
 
 A reported settlement is checked on chain: the transaction must have succeeded and consumed this payment's own
 authorization, meaning the envelope carries the payer's entry with the signed nonce and the host consumed that
