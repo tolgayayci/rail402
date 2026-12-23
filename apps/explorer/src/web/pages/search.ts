@@ -17,6 +17,7 @@ import { displayText } from "../text.ts";
 import { bdg, card, facTone, iconBox, miniCard, page, pager, seg, svgIcon, type IconName } from "../ui.ts";
 import { listingPrice, type PageContext } from "./context.ts";
 import { facShort, hash8, listingHost, listingName, rowAmount, softly } from "./home.ts";
+import { listingText, searchWords, TRUST } from "./services.ts";
 
 /** What a search looks like, which decides what it searches. */
 export type SearchKind = "empty" | "short" | "tx" | "address" | "hash part" | "address part" | "words";
@@ -164,6 +165,11 @@ const schemeBadge = (scheme: string): ItemBadge => ({
   scheme: scheme === "upto" ? "upto" : "exact",
 });
 
+const trustItemBadge = (trust: string | undefined): ItemBadge => {
+  const [text, kind] = TRUST[trust ?? ""] ?? ["Not checked", "mut"];
+  return { text, cls: `bdg ${kind}` };
+};
+
 const facItemBadge = (context: PageContext, id: string | null, suffix = ""): ItemBadge => ({
   text: `${facShort(context, id)}${suffix}`,
   cls: `fac ${facTone(id)}`,
@@ -252,6 +258,7 @@ function serviceItem(context: PageContext, listing: Listing, words: readonly str
         ? { text: "tool", cls: "r4-badge", scheme: "agent" }
         : { text: "API", cls: "r4-badge", scheme: "api" },
       schemeBadge(listing.scheme),
+      trustItemBadge(listing.trust),
     ],
     right: listingPrice(context, listing),
     href: `${view.prefix}/resource/${listing.id}`,
@@ -271,7 +278,7 @@ export async function runSearch(
   const db = sources.db;
   const low = q.toLowerCase();
   const up = q.toUpperCase();
-  const words = low.split(/\s+/).filter((word) => word !== "");
+  const words = searchWords(low);
   const hexish = kind === "tx" || /^[0-9a-f]{3,63}$/i.test(q);
   const addrish = addressPart(up);
   const full =
@@ -320,10 +327,14 @@ export async function runSearch(
   const services: SearchItem[] = [];
   const facilitators: SearchItem[] = [];
   if (kind === "words") {
-    const has = (text: string) => words.every((word) => text.toLowerCase().includes(word));
+    const has = (text: string) => {
+      const lower = text.toLowerCase();
+      return words.every((word) => lower.includes(word));
+    };
     const hosts = new Map<string, string>();
     for (const listing of listings) {
-      const host = listingHost(listing);
+      // A host names an account only when its domain does: anyone can list a resource that pays it.
+      const host = listing.trust === "domain_verified" ? listingHost(listing) : "";
       if (host !== "" && has(host) && !hosts.has(listing.payTo)) hosts.set(listing.payTo, host);
     }
     const sellers = [...hosts]
@@ -350,14 +361,8 @@ export async function runSearch(
       seen.add(payTo);
     });
     for (const listing of listings) {
-      const text = [
-        listingName(listing),
-        listing.description ?? "",
-        listing.resource,
-        listing.toolName ?? "",
-        listing.serviceName ?? "",
-      ].join(" ");
-      if (has(text)) services.push(serviceItem(context, listing, words));
+      if (has(`${listingName(listing)} ${listingText(listing)}`))
+        services.push(serviceItem(context, listing, words));
       if (services.length >= SEARCH_LIMIT) break;
     }
     const by = context.report?.aggregates.byFacilitator ?? {};

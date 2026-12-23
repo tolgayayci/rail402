@@ -197,7 +197,7 @@ function scopeTile(options: {
 
 /** A verified asset's name; the native asset's contract is shown as XLM. */
 const tokenName = (network: string, contract: string, code: string, issuer: string | null) =>
-  code === "native" ? "XLM" : assetName(network, contract, code, issuer);
+  assetName(network, contract, code, issuer);
 
 const people = (totals: Totals) =>
   `${groupThousands(totals.payers)} buyer${totals.payers === 1 ? "" : "s"} · ${groupThousands(totals.sellers)} seller${totals.sellers === 1 ? "" : "s"}`;

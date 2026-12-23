@@ -159,7 +159,15 @@ function menuLinks(shell: PageShell, origin: string): Node[] {
   );
 }
 
+/** A page's path below its network prefix as a local link: one leading slash, or empty for the home. */
+export function localPath(path: string): string {
+  const rest = path.replace(/^[/\\]+/, "");
+  return rest === "" ? "" : `/${rest}`;
+}
+
 function networkSwitch(shell: PageShell, origin: string): Node {
+  // An error page's path comes from the request: `//host` would link to another site.
+  const path = localPath(shell.path);
   return h(
     "nav",
     { class: "net", "aria-label": "Network" },
@@ -167,7 +175,7 @@ function networkSwitch(shell: PageShell, origin: string): Node {
       h(
         "a",
         {
-          href: `${origin}${other.prefix}${shell.path}` || "/",
+          href: `${origin}${other.prefix}${path}` || "/",
           "aria-current": other.network === shell.view.network ? "true" : undefined,
           hreflang: "en",
         },

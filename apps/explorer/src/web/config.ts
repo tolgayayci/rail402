@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { lumeusUrl } from "@rail402.dev/ledger-source";
 import type { IndexNetwork } from "@rail402.dev/x402-index";
 import {
@@ -9,6 +8,7 @@ import {
   lumeusKey,
   rpcTarget,
   secret,
+  secretFile,
   type Env,
 } from "../config.ts";
 import { MEASUREMENT_ID } from "./analytics.ts";
@@ -116,12 +116,7 @@ function bazaarKey(env: Env, prefix: string): string | undefined {
   }
   const file = env[`${prefix}_BAZAAR_KEY_FILE`];
   if (file === undefined || file === "") return undefined;
-  let key: string;
-  try {
-    key = readFileSync(file, "utf8").trim();
-  } catch {
-    throw new ExplorerConfigError("config_secret_unreadable", `${prefix}_BAZAAR_KEY_FILE cannot be read`);
-  }
+  const key = secretFile(`${prefix}_BAZAAR_KEY_FILE`, file);
   if (!BAZAAR_ACCESS_KEY.test(key)) {
     throw new ExplorerConfigError(
       "config_invalid",

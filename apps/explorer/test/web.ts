@@ -229,6 +229,9 @@ export class MemoryReader implements ExplorerReads {
       return assets.map((contract) => {
         const of = mine.filter((row) => row.asset.contract === contract);
         const [first] = of;
+        const attributed = of.filter(
+          (row) => ["rail402", "facilitator"].includes(row.attribution.tier) && row.payer !== row.payTo,
+        );
         const times = of.map((row) => row.closedAt).sort();
         return {
           role,
@@ -238,6 +241,8 @@ export class MemoryReader implements ExplorerReads {
           assetVerified: first?.asset.verified ?? false,
           payments: of.length,
           volume: of.reduce((sum, row) => sum + BigInt(row.amount), 0n).toString(),
+          attributedPayments: attributed.length,
+          attributedVolume: attributed.reduce((sum, row) => sum + BigInt(row.amount), 0n).toString(),
           firstAt: times[0] ?? "",
           lastAt: times.at(-1) ?? "",
         };

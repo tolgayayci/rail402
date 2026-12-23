@@ -128,6 +128,10 @@ if (values["anchor-horizon"] !== undefined && listed !== undefined) {
     usage(`--anchor-horizon: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
+if (listed === undefined && anchors.length === 0)
+  process.stderr.write(
+    "warning: no anchor given, so the ledger chain is only checked against itself. Pass --anchor-horizon (or --anchor, --anchors-from) to compare it with an independent source.\n",
+  );
 const registry =
   values.registry === undefined
     ? REGISTRIES[network]

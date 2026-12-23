@@ -35,7 +35,7 @@ async function guarded<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /** Answers kept for `ms`, per key: aggregates that change only as ledgers are indexed. */
-class Memo<T> {
+export class Memo<T> {
   readonly #ms: number;
   readonly #entries = new Map<string, { readonly at: number; readonly value: Promise<T> }>();
   constructor(ms: number) {
@@ -314,8 +314,8 @@ export interface TopAccount {
 const topMemo = new Memo<TopAccount[]>(60_000);
 
 /**
- * The accounts (at most ten) with the most payments on one side, from the account totals (every tier), kept a
- * minute. Empty while the epoch holds ledgers of other rules.
+ * The accounts (at most ten) with the most payments on one side, from the account totals, kept a minute.
+ * Only payments a registered facilitator settled between two accounts rank: anyone can make others. Empty while the epoch holds ledgers of other rules.
  */
 export function topAccounts(
   db: Db,
@@ -333,14 +333,17 @@ export function topAccounts(
         .selectFrom("account_totals")
         .select([
           "address",
-          sql<string>`sum(payments)`.as("payments"),
-          sql<string>`coalesce(sum(volume) filter (where asset_contract = ${asset ?? ""}), 0)`.as("volume"),
+          sql<string>`sum(attributed_payments)`.as("payments"),
+          sql<string>`coalesce(sum(attributed_volume) filter (where asset_contract = ${asset ?? ""}), 0)`.as(
+            "volume",
+          ),
         ])
         .where("network", "=", network)
         .where("epoch", "=", epoch)
         .where("role", "=", role)
         .groupBy("address")
-        .orderBy(sql`sum(payments)`, "desc")
+        .having(sql<boolean>`sum(attributed_payments) > 0`)
+        .orderBy(sql`sum(attributed_payments)`, "desc")
         .orderBy("address")
         .limit(Math.min(10, limit))
         .execute(),

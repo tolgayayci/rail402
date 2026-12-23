@@ -161,7 +161,7 @@ describe("the Explorer web role over the indexed testnet slice", () => {
       "pnpm explorer:rebuild --network testnet --ledgers-from manifest.json",
     );
     expect(report.document.auditCommand).toBe(
-      `pnpm explorer:rebuild --network testnet --from ${String(FROM)} --to ${String(TO)}`,
+      `pnpm explorer:rebuild --network testnet --from ${String(FROM)} --to ${String(TO)} --anchor-horizon https://horizon-testnet.stellar.org`,
     );
     expect(report.document.aggregates.rail402.payments).toBeGreaterThan(0);
     expect(report.document.rowRegistryVersions).toEqual([REGISTRY.registryVersion]);

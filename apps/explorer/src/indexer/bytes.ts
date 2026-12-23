@@ -46,6 +46,12 @@ export interface LedgerRead {
 
 export const DEFAULT_MAX_BYTES_IN_FLIGHT = 64 * 1024 * 1024;
 
+/** Ledgers of the first page, before any ledger's size is known. */
+const FIRST_PAGE = 20;
+
+/** The codes of an answer refused for its size. */
+const TOO_LARGE: ReadonlySet<string> = new Set(["object_too_large"]);
+
 interface Flow {
   readonly max: number;
   /** Resolves when a new request may start. */
@@ -68,6 +74,8 @@ export class LedgerBytes {
   readonly #options: LedgerBytesOptions;
   /** Raw bytes per ledger of the last `getLedgers` page, to size the next one. */
   #bytesPerLedger: number | undefined;
+  /** Ledgers per page after one was too large; doubled by each page that fits. */
+  #pageCap: number | undefined;
 
   constructor(options: LedgerBytesOptions) {
     this.#options = options;
@@ -181,8 +189,8 @@ export class LedgerBytes {
       while (index < recent.length) {
         await flow.room();
         if (flow.stopped()) return;
-        const run = takeRun(recent, index, this.#pageLimit(flow.max));
-        index += run.members.length;
+        const limit = this.#pageLimit(flow.max);
+        const run = takeRun(recent, index, limit);
         let ledgers: FetchedLedger[];
         try {
           ledgers = await rpc.fetchLedgers(run.start, run.end - run.start + 1);
@@ -194,10 +202,22 @@ export class LedgerBytes {
             /retention|oldest/i.test(error.message)
           ) {
             missed.push(...run.members);
+            index += run.members.length;
+            continue;
+          }
+          if (error instanceof LedgerSourceError && TOO_LARGE.has(error.code)) {
+            // The page passed the size cap: ask for half as many from here on, and read a ledger that is
+            // too large on its own from the lake.
+            if (run.end === run.start) {
+              missed.push(...run.members);
+              index += run.members.length;
+            } else this.#pageCap = Math.max(1, Math.floor(Math.min(limit, run.end - run.start + 1) / 2));
             continue;
           }
           throw error;
         }
+        index += run.members.length;
+        if (this.#pageCap !== undefined) this.#pageCap *= 2;
         if (ledgers.length > 0) {
           const total = ledgers.reduce((sum, ledger) => sum + ledger.bytes, 0);
           this.#bytesPerLedger = Math.max(1, Math.ceil(total / ledgers.length));
@@ -234,8 +254,8 @@ export class LedgerBytes {
 
   /** Ledgers for the next `getLedgers` call: the page limit, fewer when ledgers are large. */
   #pageLimit(max: number): number {
-    const limit = this.#options.pageLimit ?? 100;
-    if (this.#bytesPerLedger === undefined) return limit;
+    const limit = Math.min(this.#options.pageLimit ?? 100, this.#pageCap ?? Infinity);
+    if (this.#bytesPerLedger === undefined) return Math.min(limit, FIRST_PAGE);
     return Math.max(1, Math.min(limit, Math.floor(max / 2 / this.#bytesPerLedger)));
   }
 }

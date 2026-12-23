@@ -283,8 +283,8 @@ describe("ledger bytes", () => {
     const sequences = Array.from({ length: 300 }, (_, index) => 1_000 + index);
     let taken = 0;
     for await (const _ of bytes.stream(sequences)) if (++taken === 150) break;
-    // The first page has the page limit; once ledgers are known to be 100 bytes, a page is 1,000 bytes.
-    expect(asked[0]).toEqual([1_000, 100]);
+    // The first page is small, as no ledger's size is known yet; once ledgers are known to be 100 bytes, a page is 1,000 bytes.
+    expect(asked[0]).toEqual([1_000, 20]);
     expect(asked.slice(1).every(([, limit]) => limit === 10)).toBe(true);
     // Stopped early: no page beyond what was taken plus the limit was asked for.
     expect(asked.reduce((total, [, limit]) => total + limit, 0)).toBeLessThanOrEqual(150 + 20 + 100);

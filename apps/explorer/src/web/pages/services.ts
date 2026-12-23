@@ -1,7 +1,7 @@
 import type { SellerTotal } from "../../api/queries.ts";
 import type { Answer, BazaarSession, Listing } from "../bazaar.ts";
 import { h, listingTitle, monogram, type Child, type Node } from "../components.ts";
-import { ago, baseAccount, decimalAmount, groupThousands, shortKey } from "../format.ts";
+import { ago, baseAccount, decimalAmount, displayContract, groupThousands, shortKey } from "../format.ts";
 import { displayText } from "../text.ts";
 import {
   bdg,
@@ -37,14 +37,19 @@ export interface Service {
   readonly lastAt: string | undefined;
 }
 
-/** A service's name: a listing's serviceName, else the host its listings share, else its first resource. */
+/**
+ * The name of the account the listings pay: a serviceName, else the host, of a listing whose domain
+ * names that account (`domain_verified`). Anyone can list a resource that pays someone else's account,
+ * so no other listing names it; empty without one, and the account is shown by its key.
+ */
 export function serviceName(listings: readonly Listing[]): string {
-  const named = listings.find((listing) => listing.serviceName !== undefined)?.serviceName;
+  const own = listings.filter((listing) => listing.trust === "domain_verified");
+  const named = own.find((listing) => listing.serviceName !== undefined)?.serviceName;
   if (named !== undefined) return displayText(named, 80);
-  const hosts = new Set(listings.flatMap((listing) => hostOf(listing.resource) ?? []));
-  if (hosts.size === 1) return displayText([...hosts][0] ?? "", 80);
-  const first = listings[0];
-  return first === undefined ? "" : displayText(first.toolName ?? first.resource, 80);
+  return displayText(
+    own.map((listing) => hostOf(listing.resource)).find((host) => host !== undefined) ?? "",
+    80,
+  );
 }
 
 /** Listings grouped by seller, the busiest on the ledger first. */
@@ -65,7 +70,7 @@ export function groupServices(
       const total = totals?.get(payTo);
       return {
         payTo,
-        name: serviceName(group),
+        name: serviceName(group) || shortKey(payTo),
         listings: group,
         payments: totals === undefined ? undefined : (total?.payments ?? 0),
         lastAt: total?.lastAt,
@@ -151,6 +156,8 @@ export interface Catalog {
   readonly entries: readonly Entry[];
   /** Each seller's totals over all its listings, when the Bazaar gave them. */
   readonly sellers: ReadonlyMap<string, SellerTotals>;
+  /** The Bazaar holds more listings than `entries`. */
+  readonly truncated: boolean;
 }
 
 /** Sellers whose usage one page asks for; beyond them listings show no counts. */
@@ -158,15 +165,25 @@ const MAX_SELLERS = 40;
 
 /**
  * The Bazaar's listings of a network with each one's paid calls, buyers and last payment: one seller
- * usage call per seller (at most `MAX_SELLERS`, 8 at a time), each answer cached by the client.
+ * usage call per seller (at most `MAX_SELLERS`, 8 at a time), each answer cached by the client. The
+ * sellers with the most payments on the ledger (`totals`) come first. With `payTo`, one seller's only.
  */
-export async function loadCatalog(bazaar: BazaarSession): Promise<Answer<Catalog>> {
-  const listings = await bazaar.listings();
+export async function loadCatalog(
+  bazaar: BazaarSession,
+  options: {
+    readonly payTo?: string;
+    readonly totals?: (sellers: readonly string[]) => Promise<ReadonlyMap<string, SellerTotal> | undefined>;
+  } = {},
+): Promise<Answer<Catalog>> {
+  const listings = await bazaar.listings(options.payTo);
   if (listings.status !== "ok") return listings;
-  const sellers = [...new Set(listings.value.map((listing) => baseAccount(listing.payTo)))].slice(
-    0,
-    MAX_SELLERS,
-  );
+  let sellers = [...new Set(listings.value.map((listing) => baseAccount(listing.payTo)))];
+  if (sellers.length > MAX_SELLERS) {
+    const ranked = await options.totals?.(sellers);
+    if (ranked !== undefined)
+      sellers.sort((a, b) => (ranked.get(b)?.payments ?? 0) - (ranked.get(a)?.payments ?? 0));
+    sellers = sellers.slice(0, MAX_SELLERS);
+  }
   const usage = new Map<string, { payments: number; payers: number; lastAt: string | null }>();
   const totals = new Map<string, SellerTotals>();
   for (let start = 0; start < sellers.length; start += 8) {
@@ -201,6 +218,7 @@ export async function loadCatalog(bazaar: BazaarSession): Promise<Answer<Catalog
         };
       }),
       sellers: totals,
+      truncated: listings.truncated === true,
     },
   };
 }
@@ -227,6 +245,17 @@ export function listingName(listing: Listing): string {
     : listingTitle(listing);
 }
 
+/** The words a search looks for, in lower case: each once, and at most eight. */
+export const searchWords = (query: string): string[] =>
+  [...new Set(query.toLowerCase().split(/\s+/))].filter((word) => word !== "").slice(0, 8);
+
+/** The text of a listing a search reads, in lower case. */
+export const listingText = (listing: Listing): string =>
+  [listingName(listing), listing.description, listing.resource, listing.toolName, listing.serviceName]
+    .filter((part) => part !== undefined)
+    .join(" ")
+    .toLowerCase();
+
 /** Where a listing is: "host/path" for an endpoint, "host · tool" for an agent tool. */
 export function listingWhere(listing: Listing): string {
   let where = displayText(listing.resource, 300);
@@ -244,9 +273,9 @@ export function listingWhere(listing: Listing): string {
 /** A listing's line icon. */
 export const listingIcon = (listing: Listing): IconName => (listing.type === "mcp" ? "tool" : "globe");
 
-/** The price as a number of whole tokens, only for a verified asset (others do not compare). */
+/** The price in USDC as a number, for listings priced in the network's USDC only: others do not compare. */
 export function priceValue(context: PageContext, listing: Listing): number | undefined {
-  return verifiedAsset(context, listing.asset) === undefined
+  return listing.asset !== displayContract(context.layout.view.network, "USDC")
     ? undefined
     : Number(decimalAmount(listing.amount).replaceAll(",", ""));
 }
@@ -263,6 +292,9 @@ export const TRUST: Readonly<Record<string, readonly [string, BadgeKind]>> = {
   origin_verified: ["Origin verified", "info"],
   settled: ["Listed after payment", "mut"],
 };
+
+/** A listing's trust in words. */
+export const trustText = (trust: string | undefined): string => TRUST[trust ?? ""]?.[0] ?? "Not checked";
 
 export const trustBadge = (trust: string | undefined): Node => {
   const known = trust === undefined ? undefined : TRUST[trust];
@@ -613,28 +645,21 @@ export function servicesPage(context: PageContext, model: ServicesModel): string
   }
 
   const all = groups(context, entries);
-  const words = query.q
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((word) => word !== "");
-  const text = (entry: Entry) =>
-    [
-      listingName(entry.listing),
-      entry.listing.description,
-      entry.listing.resource,
-      entry.listing.toolName,
-      entry.listing.serviceName,
-    ]
-      .filter((part) => part !== undefined)
-      .join(" ")
-      .toLowerCase();
+  const words = searchWords(query.q);
+  // Matched once per listing: the filter counts below ask again for every option.
+  const matching = new Set(
+    entries.filter((entry) => {
+      const text = words.length === 0 ? "" : listingText(entry.listing);
+      return words.every((word) => text.includes(word));
+    }),
+  );
   const passes = (entry: Entry, skip?: FilterKey) =>
     all.every(
       (group) =>
         group.key === skip ||
         query.filters[group.key].length === 0 ||
         query.filters[group.key].some((value) => group.match(entry, value)),
-    ) && words.every((word) => text(entry).includes(word));
+    ) && matching.has(entry);
   const found = sorted(
     context,
     entries.filter((entry) => passes(entry)),
@@ -664,7 +689,8 @@ export function servicesPage(context: PageContext, model: ServicesModel): string
   const topName =
     topSeller === undefined
       ? undefined
-      : serviceName(entries.filter((entry) => entry.seller === topSeller).map((entry) => entry.listing));
+      : serviceName(entries.filter((entry) => entry.seller === topSeller).map((entry) => entry.listing)) ||
+        shortKey(topSeller);
   const paid = entries.reduce((sum, entry) => sum + (entry.payments ?? 0), 0);
   const known = entries.some((entry) => entry.payments !== undefined);
   const thisWeek = entries.filter(
@@ -766,7 +792,11 @@ export function servicesPage(context: PageContext, model: ServicesModel): string
         null,
         groupThousands(found.length),
         " ",
-        h("span", { class: "muted oc-of" }, `of ${groupThousands(entries.length)} services`),
+        h(
+          "span",
+          { class: "muted oc-of" },
+          `of ${groupThousands(entries.length)}${model.catalog.value.truncated ? "+" : ""} services`,
+        ),
       ),
       seg(
         "Sort",

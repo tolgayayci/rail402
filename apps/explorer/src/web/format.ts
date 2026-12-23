@@ -165,6 +165,14 @@ export function assetName(network: string, contract: string, code: string, issue
   return `${clean} ${shortKey(issuer ?? contract)}`;
 }
 
+/** The allow-listed asset of `code` on `network` (USDC), if any. */
+export function displayIssuer(
+  network: string,
+  code: string,
+): { readonly contract: string; readonly issuer: string } | undefined {
+  return (DISPLAY_ASSETS as Readonly<Record<string, (typeof DISPLAY_ASSETS)[IndexNetwork]>>)[network]?.[code];
+}
+
 /** The allow-listed contract of `code` on `network` (USDC), if any. */
 export function displayContract(network: string, code: string): string | undefined {
   return (DISPLAY_ASSETS as Readonly<Record<string, (typeof DISPLAY_ASSETS)[IndexNetwork]>>)[network]?.[code]

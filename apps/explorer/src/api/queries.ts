@@ -26,6 +26,9 @@ export interface AssetTotal {
   readonly payments: number;
   /** Atomic units of this asset. */
   readonly volume: string;
+  /** Of these, payments a registered facilitator settled between two accounts. */
+  readonly attributedPayments: number;
+  readonly attributedVolume: string;
   readonly firstAt: string;
   readonly lastAt: string;
 }
@@ -282,6 +285,8 @@ export class ExplorerReader {
         assetVerified: row.asset_verified,
         payments: Number(row.payments),
         volume: row.volume,
+        attributedPayments: Number(row.attributed_payments),
+        attributedVolume: row.attributed_volume,
         firstAt: new Date(row.first_at).toISOString(),
         lastAt: new Date(row.last_at).toISOString(),
       })),
@@ -431,7 +436,11 @@ export class ExplorerReader {
     const rows = await guarded(() =>
       this.#db
         .selectFrom("account_totals")
-        .select(["address", sql<string>`sum(payments)`.as("payments"), sql<Date>`max(last_at)`.as("last_at")])
+        .select([
+          "address",
+          sql<string>`sum(attributed_payments)`.as("payments"),
+          sql<Date>`max(last_at)`.as("last_at"),
+        ])
         .where("network", "=", network)
         .where("epoch", "=", epoch)
         .where("role", "=", "payTo")

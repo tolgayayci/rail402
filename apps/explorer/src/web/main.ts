@@ -4,7 +4,7 @@
  *
  *   EXPLORER_DATABASE_URL=postgres://reader:…@localhost:5432/rail402_explorer pnpm --filter @rail402.dev/explorer web
  */
-import { createServer } from "node:http";
+import { createServer, type Server } from "node:http";
 import { serve } from "@hono/node-server";
 import { pino } from "pino";
 import { REGISTRIES } from "@rail402.dev/x402-index/registry";
@@ -20,6 +20,7 @@ import { ChainTip } from "./chain-tip.ts";
 import { LiveLookup } from "./live-lookup.ts";
 import { WebMetrics } from "./metrics.ts";
 import { ReportCache } from "./report-cache.ts";
+import { limitDelivery } from "./server.ts";
 
 const logger = pino({ name: "rail402-explorer-web" });
 
@@ -106,6 +107,7 @@ async function main(): Promise<void> {
     metrics,
   });
   const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host });
+  limitDelivery(server as Server);
   const metricsServer = createServer((request, response) => {
     if (request.method === "GET" && request.url === "/metrics") {
       metrics.registry

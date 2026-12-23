@@ -16,7 +16,7 @@ import {
 import type { ExplorerDatabase } from "../../db.ts";
 import type { Answer, ListingRef, PaidFor } from "../bazaar.ts";
 import { h, listingTitle, paidForRow, type Child, type Node } from "../components.ts";
-import { ago, groupThousands, shortKey, type NetworkView } from "../format.ts";
+import { ago, assetName, groupThousands, shortKey, type NetworkView } from "../format.ts";
 import { displayText } from "../text.ts";
 import {
   bdg,
@@ -36,7 +36,7 @@ import {
   type StackDay,
 } from "../ui.ts";
 import { listingPrice, usdcContract, type PageContext } from "./context.ts";
-import type { Service } from "./services.ts";
+import { trustBadge, trustText, type Service } from "./services.ts";
 
 // --- shared by the overview, search and account pages ------------------------------------------------
 
@@ -95,10 +95,10 @@ export const seriesTone = (id: string | null) => {
   return `c-${tone === "x4" ? "reg" : tone}`;
 };
 
-/** The short code of a row's asset: "USDC" for the allow-listed one, else the verified code. */
+/** The name of a row's asset: "USDC" for the allow-listed one, any other verified code with its issuer. */
 export function rowCode(context: PageContext, row: SettlementRow): string {
   if (!row.asset.verified || row.asset.code === null) return "units";
-  return row.asset.contract === usdcContract(context.report) ? "USDC" : displayText(row.asset.code, 12);
+  return assetName(context.layout.view.network, row.asset.contract, row.asset.code, row.asset.issuer);
 }
 
 /** A row's amount without its code: decimals of a verified asset, atomic units of any other token. */
@@ -123,10 +123,11 @@ export function listingName(
   return listingTitle(listing);
 }
 
-/** The host of a listing's resource, or an empty string. */
+/** The host of a listing's http(s) resource, or an empty string. */
 export function listingHost(listing: Pick<ListingRef, "resource">): string {
   try {
-    return displayText(new URL(listing.resource).host, 80);
+    const url = new URL(listing.resource);
+    return url.protocol === "https:" || url.protocol === "http:" ? displayText(url.host, 80) : "";
   } catch {
     return "";
   }
@@ -719,9 +720,9 @@ function bazaarList(context: PageContext, model: HomeModel): Child {
                   "a",
                   { href: `${view.prefix}/resource/${listing.id}` },
                   h("em", null, "·"),
-                  h("span", { class: "a-sans" }, listingName(listing)),
+                  h("span", { class: "a-sans", title: trustText(listing.trust) }, listingName(listing)),
                   h("span", { class: "m" }, listingPrice(context, listing).replace(/ USDC$/, "")),
-                  h("span", { class: "v" }, schemePill(listing.scheme)),
+                  h("span", { class: "v" }, schemePill(listing.scheme), " ", trustBadge(listing.trust)),
                 ),
               ),
           ),

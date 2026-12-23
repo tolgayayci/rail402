@@ -229,9 +229,12 @@ export function paymentsPage(context: PageContext, model: PaymentsModel): string
   );
 }
 
-/** A CSV field: quoted when needed, and never read as a formula by a spreadsheet. */
+/**
+ * A CSV field: quoted when needed, and never read as a formula by a spreadsheet. A spreadsheet set up
+ * for semicolons or tabs splits the field there, so a formula after one is defused as well.
+ */
 function csvField(value: string): string {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  const safe = value.replace(/(^|[;\t\r\n])(\s*)(?=[=+\-@])/g, "$1$2'").replace(/^[\t\r]/, "'$&");
   return /[",\n\r]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
 }
 

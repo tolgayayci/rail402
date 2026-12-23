@@ -8,6 +8,7 @@
  *   EXPLORER_NETWORK=testnet EXPLORER_NETWORK_WINDOW_HOURS=24 EXPLORER_DATABASE_URL=postgres://… \
  *   pnpm --filter @rail402.dev/explorer network-window [--once]
  */
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pino } from "pino";
@@ -24,7 +25,10 @@ const logger = pino({ name: "rail402-explorer-network-window" });
 const MIB = 1024 * 1024;
 
 async function main(): Promise<number> {
-  const config = networkWindowConfig(process.env, { workDir: join(tmpdir(), "rail402-explorer-window") });
+  const config = networkWindowConfig(process.env, {
+    // A directory of this run's own: another user of the machine cannot prepare it.
+    workDir: mkdtempSync(join(tmpdir(), "rail402-explorer-window-")),
+  });
   if (config.hours === 0) {
     logger.info({ network: config.network }, "the network window is off (EXPLORER_NETWORK_WINDOW_HOURS)");
     return 0;

@@ -653,6 +653,16 @@ export class ExplorerStore {
   }
 
   async #upsert(trx: Transaction<ExplorerDatabase>, entry: LedgerCommit): Promise<void> {
+    // The rows of a ledger committed before are replaced, so its totals are recomputed; those of a new
+    // one are added to the totals, however long the history of the accounts it touches.
+    const replaced = await trx
+      .selectFrom("settlements")
+      .select("tx_hash")
+      .where("network", "=", entry.network)
+      .where("epoch", "=", entry.epoch)
+      .where("ledger", "=", String(entry.ledger))
+      .limit(1)
+      .executeTakeFirst();
     // One statement per chunk keeps every INSERT far below Postgres' 65,535 bind parameters.
     for (const values of chunks(entry.rows.map(settlementToRow), INSERT_CHUNK)) {
       await trx
@@ -712,6 +722,10 @@ export class ExplorerStore {
     if (entry.rows.length === 0) return;
     const days = [...new Set(entry.rows.map((row) => row.closedAt.slice(0, 10)))];
     await lockTotals(trx, entry.network, entry.epoch);
+    if (replaced === undefined) {
+      await addLedgerTotals(trx, entry.network, entry.epoch, entry.ledger);
+      return;
+    }
     await refreshAggregates(trx, entry.network, entry.epoch, days);
     await refreshAccountTotals(trx, entry.network, entry.epoch, {
       payers: entry.rows.map((row) => row.payer),
@@ -729,6 +743,8 @@ export class ExplorerStore {
   async reattribute(network: string, epoch: string, registry: RegistrySnapshot): Promise<number> {
     return this.db.transaction().execute(async (trx) => {
       const days = new Set<string>();
+      const payers = new Set<string>();
+      const payees = new Set<string>();
       let after = { ledger: 0, txIndex: -1 };
       for (;;) {
         const rows = await trx
@@ -759,6 +775,8 @@ export class ExplorerStore {
             .where("tx_hash", "=", stored.tx_hash)
             .execute();
           days.add(row.closedAt.slice(0, 10));
+          payers.add(row.payer);
+          payees.add(row.payTo);
         }
         const last = rows.at(-1);
         if (rows.length < 1_000 || last === undefined) break;
@@ -781,6 +799,7 @@ export class ExplorerStore {
       if (days.size > 0) {
         await lockTotals(trx, network, epoch);
         await refreshAggregates(trx, network, epoch, [...days]);
+        await refreshAccountTotals(trx, network, epoch, { payers: [...payers], payees: [...payees] });
       }
       return Number(touched.numUpdatedRows);
     });
@@ -961,6 +980,80 @@ async function lockTotals(trx: Transaction<ExplorerDatabase>, network: string, e
   );
 }
 
+/** A row a registered facilitator settled between two accounts: what rankings count. */
+const ATTRIBUTED = sql`tier IN ('rail402', 'facilitator') AND payer <> pay_to`;
+
+/**
+ * Adds the rows of one ledger, committed for the first time in this transaction, to the totals. The
+ * result equals a recomputation from every row, at a cost that depends on the ledger's rows alone.
+ */
+async function addLedgerTotals(
+  trx: Transaction<ExplorerDatabase>,
+  network: string,
+  epoch: string,
+  ledger: number,
+) {
+  const rows = sql`network = ${network} AND epoch = ${epoch} AND ledger = ${ledger}`;
+  await sql`
+    INSERT INTO daily_aggregates AS t
+      (network, epoch, day, tier, facilitator_id, scheme, asset_contract, self_payment, payments, volume)
+    SELECT network, epoch, (closed_at AT TIME ZONE 'UTC')::date, tier, coalesce(facilitator_id, ''), scheme,
+           asset_contract, payer = pay_to, count(*), sum(amount)
+      FROM settlements WHERE ${rows}
+     GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
+    ON CONFLICT (network, epoch, day, tier, facilitator_id, scheme, asset_contract, self_payment)
+    DO UPDATE SET payments = t.payments + EXCLUDED.payments, volume = t.volume + EXCLUDED.volume`.execute(
+    trx,
+  );
+  for (const [role, column] of [
+    ["payer", "payer"],
+    ["payTo", "pay_to"],
+  ] as const) {
+    await sql`
+      INSERT INTO account_totals AS t
+        (network, epoch, address, role, asset_contract, asset_code, asset_issuer, asset_verified, payments,
+         volume, attributed_payments, attributed_volume, first_at, last_at)
+      SELECT network, epoch, ${sql.ref(column)}, ${role}, asset_contract,
+             max(asset_code) FILTER (WHERE asset_verified), max(asset_issuer) FILTER (WHERE asset_verified),
+             bool_or(asset_verified), count(*), sum(amount), count(*) FILTER (WHERE ${ATTRIBUTED}),
+             coalesce(sum(amount) FILTER (WHERE ${ATTRIBUTED}), 0), min(closed_at), max(closed_at)
+        FROM settlements WHERE ${rows}
+       GROUP BY network, epoch, ${sql.ref(column)}, asset_contract
+      ON CONFLICT (network, epoch, address, role, asset_contract) DO UPDATE SET
+        asset_code = greatest(t.asset_code, EXCLUDED.asset_code),
+        asset_issuer = greatest(t.asset_issuer, EXCLUDED.asset_issuer),
+        asset_verified = t.asset_verified OR EXCLUDED.asset_verified,
+        payments = t.payments + EXCLUDED.payments,
+        volume = t.volume + EXCLUDED.volume,
+        attributed_payments = t.attributed_payments + EXCLUDED.attributed_payments,
+        attributed_volume = t.attributed_volume + EXCLUDED.attributed_volume,
+        first_at = least(t.first_at, EXCLUDED.first_at),
+        last_at = greatest(t.last_at, EXCLUDED.last_at)`.execute(trx);
+  }
+  // A payer is new to a seller when no other ledger holds a payment between the two.
+  await sql`
+    INSERT INTO seller_summaries AS t (network, epoch, pay_to, exact, upto, payers)
+    SELECT network, epoch, pay_to, sum(exact), sum(upto), count(*) FILTER (WHERE new)
+      FROM (
+        SELECT s.network, s.epoch, s.pay_to, s.payer,
+               count(*) FILTER (WHERE s.scheme = 'exact') AS exact,
+               count(*) FILTER (WHERE s.scheme = 'upto') AS upto,
+               NOT EXISTS (
+                 SELECT 1 FROM settlements o
+                  WHERE o.network = s.network AND o.epoch = s.epoch AND o.pay_to = s.pay_to
+                    AND o.payer = s.payer AND o.ledger <> ${ledger}
+               ) AS new
+          FROM settlements s
+         WHERE s.network = ${network} AND s.epoch = ${epoch} AND s.ledger = ${ledger}
+         GROUP BY s.network, s.epoch, s.pay_to, s.payer
+      ) pairs
+     GROUP BY network, epoch, pay_to
+    ON CONFLICT (network, epoch, pay_to) DO UPDATE SET
+      exact = t.exact + EXCLUDED.exact, upto = t.upto + EXCLUDED.upto, payers = t.payers + EXCLUDED.payers`.execute(
+    trx,
+  );
+}
+
 /** Recomputes the per-asset totals of the given payers and sellers from the settlements table. */
 async function refreshAccountTotals(
   trx: Transaction<ExplorerDatabase>,
@@ -979,10 +1072,12 @@ async function refreshAccountTotals(
                   AND role = ${role} AND address = ANY(${slice}::text[])`.execute(trx);
       await sql`
         INSERT INTO account_totals (network, epoch, address, role, asset_contract, asset_code, asset_issuer,
-                                    asset_verified, payments, volume, first_at, last_at)
+                                    asset_verified, payments, volume, attributed_payments,
+                                    attributed_volume, first_at, last_at)
         SELECT network, epoch, ${sql.ref(column)}, ${role}, asset_contract,
                max(asset_code) FILTER (WHERE asset_verified), max(asset_issuer) FILTER (WHERE asset_verified),
-               bool_or(asset_verified), count(*), sum(amount), min(closed_at), max(closed_at)
+               bool_or(asset_verified), count(*), sum(amount), count(*) FILTER (WHERE ${ATTRIBUTED}),
+               coalesce(sum(amount) FILTER (WHERE ${ATTRIBUTED}), 0), min(closed_at), max(closed_at)
           FROM settlements
          WHERE network = ${network} AND epoch = ${epoch} AND ${sql.ref(column)} = ANY(${slice}::text[])
          GROUP BY network, epoch, ${sql.ref(column)}, asset_contract`.execute(trx);
@@ -1011,12 +1106,16 @@ async function refreshAggregates(
   await sql`DELETE FROM daily_aggregates WHERE network = ${network} AND epoch = ${epoch} AND day = ANY(${days}::date[])`.execute(
     trx,
   );
-  await sql`
+  // One statement per day, on a range of closing times: an index serves it, whatever the epoch holds.
+  for (const day of days)
+    await sql`
     INSERT INTO daily_aggregates
       (network, epoch, day, tier, facilitator_id, scheme, asset_contract, self_payment, payments, volume)
     SELECT network, epoch, (closed_at AT TIME ZONE 'UTC')::date, tier, coalesce(facilitator_id, ''), scheme,
            asset_contract, payer = pay_to, count(*), sum(amount)
       FROM settlements
-     WHERE network = ${network} AND epoch = ${epoch} AND (closed_at AT TIME ZONE 'UTC')::date = ANY(${days}::date[])
+     WHERE network = ${network} AND epoch = ${epoch}
+       AND closed_at >= (${day}::date)::timestamp AT TIME ZONE 'UTC'
+       AND closed_at < (${day}::date + 1)::timestamp AT TIME ZONE 'UTC'
      GROUP BY 1, 2, 3, 4, 5, 6, 7, 8`.execute(trx);
 }

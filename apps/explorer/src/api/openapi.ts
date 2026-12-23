@@ -428,6 +428,11 @@ export function openApiDocument(publicUrl: string) {
               description:
                 "The rebuild's aggregates.json for the ledgers the manifest lists: headline (registered facilitators, Rail402 included), rail402, unattributedShaped (a lower bound), rail402Beta and selfPayments, each apart.",
             },
+            assetsOmitted: {
+              type: "integer",
+              description:
+                "Token contracts left out of `assets` and of every volume here, when more than 200 were seen; the most used are listed. Absent when none was left out. The rebuilt aggregates.json holds them all.",
+            },
             manifestSha256: { type: "string" },
             detachedFrom: nullable({
               type: "integer",

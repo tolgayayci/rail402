@@ -344,6 +344,8 @@ describe("explorer pages", () => {
               assetVerified: true,
               payments: 3,
               volume: "30",
+              attributedPayments: 3,
+              attributedVolume: "30",
               firstAt: exact.closedAt,
               lastAt: exact.closedAt,
             },

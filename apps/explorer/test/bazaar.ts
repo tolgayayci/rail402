@@ -7,6 +7,7 @@ import { RULES_VERSION, type SettlementRow } from "@rail402.dev/x402-index";
 import type { ReportDocument } from "../src/api/report.ts";
 import { Aggregator } from "../src/rebuild/aggregates.ts";
 import { BazaarClient } from "../src/web/bazaar.ts";
+import { baseAccount } from "../src/web/format.ts";
 
 export type BazaarMode = "up" | "down" | "no-usage-routes";
 
@@ -27,6 +28,8 @@ export interface FakeListing {
   /** Settled payments linked to the listing: outer hashes. */
   readonly paid?: readonly SettlementRow[];
   readonly private?: boolean;
+  /** `domain_verified` by default. */
+  readonly trust?: string;
   /** The network publishes counts only: no settlement is linked to the listing, none listed. */
   readonly countsOnly?: boolean;
   /** `published` by default; others are shown only by id, as the detail route does. */
@@ -69,14 +72,14 @@ function item(listing: FakeListing) {
     rail402: {
       ...(listing.method === undefined ? {} : { method: listing.method }),
       ...(listing.toolName === undefined ? {} : { toolName: listing.toolName }),
-      trust: "domain_verified",
+      trust: listing.trust ?? "domain_verified",
       settlements: listing.paid?.length ?? 0,
       listings: [
         {
           id: listing.id,
           network: NETWORK,
           version: 2,
-          trust: "domain_verified",
+          trust: listing.trust ?? "domain_verified",
           owner: listing.payTo,
           settlements: listing.paid?.length ?? 0,
           firstCataloged: "2026-09-29T14:52:57.854Z",
@@ -117,7 +120,7 @@ export function fakeBazaar(listings: readonly FakeListing[], mode: BazaarMode = 
       const payTo = url.searchParams.get("payTo");
       const items = listings
         .filter((listing) => (listing.state ?? "published") === "published")
-        .filter((listing) => payTo === null || listing.payTo === payTo)
+        .filter((listing) => payTo === null || baseAccount(listing.payTo) === payTo)
         .map(item);
       return Promise.resolve(
         json({

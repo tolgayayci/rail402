@@ -8,8 +8,10 @@
 --   {{database}}  the Explorer database
 --   {{facilitator_database}}  the facilitator's database, which no Explorer role may connect to
 
+-- The writer's limit holds one indexer pool per network (10 connections each) and the network window job.
+-- An existing database is raised with: ALTER ROLE {{writer}} CONNECTION LIMIT 30;
 CREATE ROLE {{owner}} LOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS;
-CREATE ROLE {{writer}} LOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 10;
+CREATE ROLE {{writer}} LOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 30;
 CREATE ROLE {{reader}} LOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOREPLICATION NOBYPASSRLS CONNECTION LIMIT 20;
 ALTER ROLE {{reader}} SET default_transaction_read_only = on;
 ALTER ROLE {{reader}} SET statement_timeout = '2s';

@@ -698,7 +698,7 @@ export function facilitatorPage(context: PageContext, model: FacilitatorModel): 
         ? empty(stats === undefined ? "Not available right now" : "No tokens yet")
         : kv(
             stats.tokens.map((token): [string, ...Child[]] => [
-              token.verified && token.code === "native"
+              token.verified && token.code === "native" && token.issuer === null
                 ? "XLM"
                 : token.verified && token.code !== null
                   ? assetName(view.network, token.contract, token.code, token.issuer)

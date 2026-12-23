@@ -2,9 +2,9 @@ import type { SettlementRow } from "@rail402.dev/x402-index";
 import type { AccountSample } from "../../api/queries-a.ts";
 import type { AccountRole, AccountTotals, SellerSummary } from "../../api/queries.ts";
 import type { Answer, Listing, SellerUsage } from "../bazaar.ts";
-import type { Holdings } from "../holdings.ts";
+import type { Holding, Holdings } from "../holdings.ts";
 import { h, type Child, type Node } from "../components.ts";
-import { ago, assetName, groupThousands, shortKey, stellarExpertAccount } from "../format.ts";
+import { ago, assetName, displayIssuer, groupThousands, shortKey, stellarExpertAccount } from "../format.ts";
 import { displayText } from "../text.ts";
 import {
   actionLink,
@@ -42,7 +42,7 @@ import {
   units,
 } from "./home.ts";
 import { ROLE_NAMES } from "./search.ts";
-import { serviceName } from "./services.ts";
+import { serviceName, trustText } from "./services.ts";
 
 /** A registry entry of the account: which facilitator it belongs to, in which role. */
 export interface Membership {
@@ -81,11 +81,20 @@ export const FEE_ROLES = new Set(["sponsor", "fee-bump", "relayer"]);
 interface View {
   readonly seller: boolean;
   readonly buyer: boolean;
-  /** A registered fee payer that neither paid nor received. */
+  /** A registered fee payer: the payments it paid the fee for come first, whatever it paid or received. */
+  readonly feePayer: boolean;
+  /** The table and cards show the payments it paid the fee for. */
   readonly feeOnly: boolean;
+  /** Every indexed payment on each side. */
   readonly received: number;
   readonly paid: number;
+  /** Of these, the ones a registered facilitator settled between two accounts: what the tiles count. */
+  readonly attributed: { readonly received: number; readonly paid: number };
 }
+
+/** Whether a registered facilitator settled the row, between two accounts: anyone can make other rows. */
+const isAttributed = (row: SettlementRow) =>
+  (row.attribution.tier === "rail402" || row.attribution.tier === "facilitator") && row.payer !== row.payTo;
 
 function viewOf(model: AccountPageModel): View {
   const sum = (role: "payer" | "payTo") =>
@@ -100,30 +109,44 @@ function viewOf(model: AccountPageModel): View {
     sum("payer"),
     inSample((row) => row.payer === model.address),
   );
+  const settled = (role: "payer" | "payTo") =>
+    Math.max(
+      model.totals.items
+        .filter((total) => total.role === role)
+        .reduce((n, total) => n + total.attributedPayments, 0),
+      inSample((row) => isAttributed(row) && (role === "payer" ? row.payer : row.payTo) === model.address),
+    );
+  const attributed = { received: settled("payTo"), paid: settled("payer") };
   const listed = model.listings?.status === "ok" && model.listings.value.length > 0;
   const feePayer = model.memberships.some((entry) => FEE_ROLES.has(entry.role));
   return {
-    seller: received > 0 || listed,
-    buyer: paid > 0,
-    feeOnly: feePayer && received === 0 && paid === 0,
+    seller: (feePayer ? attributed.received : received) > 0 || listed,
+    buyer: (feePayer ? attributed.paid : paid) > 0,
+    feePayer,
+    feeOnly: feePayer && model.role === "any",
     received,
     paid,
+    attributed,
   };
 }
 
 /** The rows the table lists: one side when the visitor picked it. */
-function listed(model: AccountPageModel): readonly SettlementRow[] {
+function listed(model: AccountPageModel, view: View): readonly SettlementRow[] {
   if (model.role === "payer") return model.sample.rows.filter((row) => row.payer === model.address);
   if (model.role === "payTo") return model.sample.rows.filter((row) => row.payTo === model.address);
-  return model.sample.rows;
+  return view.feeOnly ? feeRows(model) : model.sample.rows;
 }
+
+/** The rows the account paid the network fee of. */
+const feeRows = (model: AccountPageModel) =>
+  model.sample.rows.filter((row) => row.fee.payer === model.address);
 
 /** A short address with the full strkey in its title and accessible label. */
 const fullTitled = (address: string) =>
   h("span", { title: address, "aria-label": address }, shortKey(address));
 
-const counterparty = (model: AccountPageModel, row: SettlementRow) =>
-  row.payTo === model.address && row.payer !== model.address ? row.payer : row.payTo;
+const counterparty = (model: AccountPageModel, row: SettlementRow, fee = false) =>
+  !fee && row.payTo === model.address && row.payer !== model.address ? row.payer : row.payTo;
 
 /** Daily bars of the sample: the last `BAR_DAYS` days up to the newest payment (or today). */
 function bars(
@@ -164,11 +187,17 @@ function usdcVolume(context: PageContext, rows: readonly SettlementRow[]): bigin
   return rows.filter((row) => row.asset.contract === usdc).reduce((sum, row) => sum + BigInt(row.amount), 0n);
 }
 
-function tiles(context: PageContext, model: AccountPageModel, view: View): Node {
-  const rows = listed(model);
+function tiles(context: PageContext, model: AccountPageModel, view: View): Child {
+  if (!view.feePayer) return partyTiles(context, model, view);
+  // What a fee payer paid or received itself is shown under its fees, never in their place.
+  const own = view.attributed.received > 0 || view.attributed.paid > 0;
+  return own ? [feeTiles(context, model), partyTiles(context, model, view)] : feeTiles(context, model);
+}
+
+function feeTiles(context: PageContext, model: AccountPageModel): Node {
+  const rows = feeRows(model);
   const capped = model.sample.capped ? "+" : "";
-  const usdc = usdcContract(context.report);
-  if (view.feeOnly) {
+  {
     const fee = (list: readonly SettlementRow[]) =>
       list.reduce((sum, row) => sum + BigInt(row.fee.chargedStroops), 0n);
     return h(
@@ -230,22 +259,33 @@ function tiles(context: PageContext, model: AccountPageModel, view: View): Node 
       }),
     );
   }
+}
+
+function partyTiles(context: PageContext, model: AccountPageModel, view: View): Node {
+  const capped = model.sample.capped ? "+" : "";
+  const usdc = usdcContract(context.report);
   // The side with more payments leads; the other is counted in the first tile's badge.
-  const side: "payer" | "payTo" = view.received > 0 && view.received >= view.paid ? "payTo" : "payer";
-  const sideRows = rows.filter((row) =>
-    side === "payTo" ? row.payTo === model.address : row.payer === model.address,
+  const { received, paid } = view.attributed.received + view.attributed.paid > 0 ? view.attributed : view;
+  const side: "payer" | "payTo" = received > 0 && received >= paid ? "payTo" : "payer";
+  const sideRows = model.sample.rows.filter(
+    (row) => isAttributed(row) && (side === "payTo" ? row.payTo : row.payer) === model.address,
   );
   const total = (pick: "payments" | "volume") =>
     model.totals.items
       .filter((entry) => entry.role === side && entry.assetContract === usdc)
-      .reduce((sum, entry) => sum + BigInt(pick === "payments" ? entry.payments : entry.volume), 0n);
+      .reduce(
+        (sum, entry) => sum + BigInt(pick === "payments" ? entry.attributedPayments : entry.attributedVolume),
+        0n,
+      );
   const usdcPayments = Number(total("payments"));
   const volume = model.totals.items.length > 0 ? total("volume") : usdcVolume(context, sideRows);
+  const count = side === "payTo" ? view.attributed.received : view.attributed.paid;
+  // Payments no registered facilitator settled, or from an account to itself: anyone can make them.
+  const rest = (side === "payTo" ? view.received : view.paid) - count;
   const counterparties =
-    side === "payTo" && model.summary !== undefined && model.summary.payers > 0
+    side === "payTo" && rest === 0 && model.summary !== undefined && model.summary.payers > 0
       ? groupThousands(model.summary.payers)
       : `${groupThousands(distinct(sideRows.map((row) => counterparty(model, row))))}${capped}`;
-  const count = side === "payTo" ? view.received : view.paid;
   const perPayment = usdcPayments > 0 ? volume / BigInt(usdcPayments) : 0n;
   return h(
     "div",
@@ -258,11 +298,18 @@ function tiles(context: PageContext, model: AccountPageModel, view: View): Node 
         bdg(
           view.seller && view.buyer
             ? side === "payTo"
-              ? `+ ${groupThousands(view.paid)} paid`
-              : `+ ${groupThousands(view.received)} received`
+              ? `+ ${groupThousands(view.attributed.paid)} paid`
+              : `+ ${groupThousands(view.attributed.received)} received`
             : "in total",
           "mut",
         ),
+        rest > 0
+          ? bdg(
+              `+ ${groupThousands(rest)} not counted`,
+              "dash",
+              "Not settled by a registered facilitator, or paid by the account to itself.",
+            )
+          : null,
       ],
       bars: bars(
         context,
@@ -332,13 +379,14 @@ function accountHref(
 
 function paymentsCard(context: PageContext, model: AccountPageModel, view: View): Node {
   const prefix = context.layout.view.prefix;
-  const rows = listed(model);
+  const rows = listed(model, view);
   const pages = Math.max(1, Math.ceil(rows.length / PER_PAGE));
   const current = Math.min(model.page, pages);
   const both = view.seller && view.buyer;
+  const sides = both || (view.feePayer && view.received + view.paid > 0);
   const heading = view.feeOnly
     ? "Payments it paid the fee for"
-    : both
+    : sides
       ? model.role === "payer"
         ? "Payments made"
         : model.role === "payTo"
@@ -369,9 +417,13 @@ function paymentsCard(context: PageContext, model: AccountPageModel, view: View)
       icon: "list",
       id: "payments",
       end: [
-        both && model.muxedId === undefined
+        sides && model.muxedId === undefined
           ? seg("Side", [
-              { label: "All", href: accountHref(context, model, "any"), on: model.role === "any" },
+              {
+                label: view.feePayer ? "Fees paid" : "All",
+                href: accountHref(context, model, "any"),
+                on: model.role === "any",
+              },
               { label: "Received", href: accountHref(context, model, "payTo"), on: model.role === "payTo" },
               { label: "Paid", href: accountHref(context, model, "payer"), on: model.role === "payer" },
             ])
@@ -422,7 +474,7 @@ function paymentsCard(context: PageContext, model: AccountPageModel, view: View)
                 ],
                 "mono2",
               ),
-              cell(fullTitled(counterparty(model, row)), "mono2"),
+              cell(fullTitled(counterparty(model, row, view.feeOnly)), "mono2"),
               cell(
                 [
                   h("b", { title: cap }, rowValue(row)),
@@ -449,11 +501,11 @@ function paymentsCard(context: PageContext, model: AccountPageModel, view: View)
 
 function counterpartiesCard(context: PageContext, model: AccountPageModel, view: View): Node {
   const prefix = context.layout.view.prefix;
-  const rows = listed(model);
+  const rows = listed(model, view);
   const by = new Map<string, { n: number; value: bigint }>();
   const usdc = usdcContract(context.report);
   for (const row of rows) {
-    const other = counterparty(model, row);
+    const other = counterparty(model, row, view.feeOnly);
     const entry = by.get(other) ?? { n: 0, value: 0n };
     entry.n++;
     if (view.feeOnly) entry.value += BigInt(row.fee.chargedStroops);
@@ -498,9 +550,9 @@ function counterpartiesCard(context: PageContext, model: AccountPageModel, view:
   );
 }
 
-function facilitatorsCard(context: PageContext, model: AccountPageModel): Node {
+function facilitatorsCard(context: PageContext, model: AccountPageModel, view: View): Node {
   const by = new Map<string | null, number>();
-  for (const row of listed(model))
+  for (const row of listed(model, view))
     by.set(row.attribution.facilitatorId, (by.get(row.attribution.facilitatorId) ?? 0) + 1);
   const entries = [...by.entries()].sort((a, b) => b[1] - a[1]);
   return facilitatorsList(
@@ -596,7 +648,7 @@ function activityCard(context: PageContext, model: AccountPageModel): Node {
   );
 }
 
-function holdingsCard(answer: Answer<Holdings> | undefined): Node | null {
+function holdingsCard(network: string, answer: Answer<Holdings> | undefined): Node | null {
   if (answer === undefined || answer.status === "none") return null;
   const items = answer.status === "ok" ? answer.value.items.slice(0, 6) : [];
   return card(
@@ -611,11 +663,21 @@ function holdingsCard(answer: Answer<Holdings> | undefined): Node | null {
         ? empty("No balances")
         : kv(
             items.map((item) => [
-              displayText(item.code, 12),
+              holdingName(network, item),
               h("span", { class: "mono" }, displayText(item.balance, 40)),
             ]),
           ),
   );
+}
+
+/** XLM and the network's USDC by their code; any other token by its code and issuer or contract. */
+function holdingName(network: string, item: Holding): string {
+  if (item.kind === "native") return "XLM";
+  const code = displayText(item.code, 12);
+  const known = displayIssuer(network, code);
+  if (known !== undefined && (item.issuer === known.issuer || item.contract === known.contract)) return code;
+  const source = item.issuer ?? item.contract;
+  return source === null ? `${code} (issuer unknown)` : `${code} ${shortKey(source)}`;
 }
 
 function servicesCard(context: PageContext, model: AccountPageModel, listings: readonly Listing[]): Node {
@@ -638,7 +700,7 @@ function servicesCard(context: PageContext, model: AccountPageModel, listings: r
           `${prefix}/resource/${listing.id}`,
           "bazaar",
           listingName(listing),
-          `${listingPrice(context, listing)}${paid === undefined ? "" : ` · ${groupThousands(paid)} paid`}`,
+          `${listingPrice(context, listing)}${paid === undefined ? "" : ` · ${groupThousands(paid)} paid`} · ${trustText(listing.trust)}`,
         );
       }),
     ),
@@ -666,16 +728,20 @@ export function accountPage(context: PageContext, model: AccountPageModel): stri
     bdg(address.startsWith("C") ? "contract account" : "G account", "mut"),
     model.muxedId === undefined ? null : bdg(`muxed id ${displayText(model.muxedId, 24)}`, "info"),
     listings.length > 0
-      ? h("a", { class: "bdg info", href: `${view.prefix}/seller/${address}` }, serviceName(listings))
+      ? h(
+          "a",
+          { class: "bdg info", href: `${view.prefix}/seller/${address}` },
+          serviceName(listings) || "Bazaar seller",
+        )
       : null,
     first === undefined ? null : bdg(`first seen ${monthDay(dayKey(first.closedAt))}`, "mut"),
     newest === undefined ? null : bdg(`active ${ago(newest.closedAt, context.now)}`, recent ? "ok" : "mut"),
   ];
   const sideCards = [
     counterpartiesCard(context, model, parts),
-    facilitatorsCard(context, model),
+    facilitatorsCard(context, model, parts),
     activityCard(context, model),
-    holdingsCard(model.holdings),
+    holdingsCard(view.network, model.holdings),
   ];
   return page(
     {

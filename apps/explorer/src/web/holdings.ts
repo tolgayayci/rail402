@@ -105,6 +105,8 @@ export class HoldingsClient {
   readonly #options: HoldingsClientOptions;
   readonly #headers: Readonly<Record<string, string>>;
   readonly #budget: TokenBuckets;
+  /** Calls one visitor may cause, a part of the shared budget. */
+  readonly #clients: TokenBuckets;
   readonly #now: () => number;
   readonly #cache = new Map<string, { readonly until: number; readonly answer: Promise<Answer<Holdings>> }>();
   /** Lumeus calls made, for tests. */
@@ -127,16 +129,23 @@ export class HoldingsClient {
       ...(origin === undefined ? {} : { origin }),
     };
     this.#now = options.now ?? Date.now;
-    this.#budget = new TokenBuckets(options.perMinute ?? 30, { now: this.#now });
+    const perMinute = options.perMinute ?? 30;
+    this.#budget = new TokenBuckets(perMinute, { now: this.#now });
+    this.#clients = new TokenBuckets(Math.max(1, Math.floor(perMinute / 5)), { now: this.#now });
   }
 
-  /** The account's live holdings, `none` for an address Lumeus does not know, `down` on any failure. */
-  holdings(address: string): Promise<Answer<Holdings>> {
+  /**
+   * The account's live holdings, `none` for an address Lumeus does not know, `down` on any failure.
+   * `client` is the visitor asking: each one may cause a fifth of the calls all visitors share.
+   */
+  holdings(address: string, client?: string): Promise<Answer<Holdings>> {
     if (!STRKEY.test(address)) return Promise.resolve({ status: "none" });
     const now = this.#now();
     const hit = this.#cache.get(address);
     if (hit !== undefined && hit.until > now) return hit.answer;
-    if (this.#budget.take("all") > 0) {
+    const refused = client !== undefined && this.#clients.take(client) > 0;
+    if (refused || this.#budget.take("all") > 0) {
+      if (!refused && client !== undefined) this.#clients.refund(client);
       this.#options.metrics?.holdings.inc({ network: this.network, outcome: "budget" });
       return Promise.resolve({ status: "down" });
     }

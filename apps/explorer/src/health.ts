@@ -30,7 +30,8 @@ export function startHealthServer(options: {
   readonly maxLagLedgers: number;
 }): Promise<Server> {
   const server = createServer((request, response) => {
-    const path = new URL(request.url ?? "/", "http://localhost").pathname;
+    // Compared as text: `//` and other targets a client can send do not parse as a URL.
+    const [path] = (request.url ?? "/").split("?");
     if (request.method !== "GET") {
       response.writeHead(405).end();
       return;

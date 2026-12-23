@@ -1,7 +1,7 @@
 import { h } from "../components.ts";
 import { dayLabel, groupThousands, shortKey } from "../format.ts";
 import { actionLink, bdg, card, networkPill, page, pageHead, pager, tile } from "../ui.ts";
-import { usdcContract, type PageContext } from "./context.ts";
+import type { PageContext } from "./context.ts";
 import {
   priceValue,
   serviceName,
@@ -30,20 +30,17 @@ export function sellerPage(context: PageContext, model: SellerModel): string {
   const host = serviceName(listings) || shortKey(model.payTo);
   const apis = listings.filter((listing) => listing.type === "http").length;
   const tools = listings.length - apis;
-  const usdc = usdcContract(context.report);
   const prices = listings
-    .filter((listing) => listing.asset === usdc)
     .map((listing) => priceValue(context, listing))
     .filter((value): value is number => value !== undefined);
   const low = Math.min(...prices);
   const high = Math.max(...prices);
   const since = listings.map((listing) => listing.firstCataloged ?? listing.lastUpdated).sort()[0];
-  // The seller's trust is its weakest listing's.
-  const trust = listings.every((listing) => listing.trust === "domain_verified")
-    ? "domain_verified"
-    : listings.every((listing) => listing.trust === "domain_verified" || listing.trust === "origin_verified")
-      ? "origin_verified"
-      : listings[0]?.trust;
+  // Each row shows its own listing's trust. The seller's is the best one confirmed: anyone can add an
+  // unconfirmed listing that pays this account, which says nothing about its own.
+  const trust = ["domain_verified", "origin_verified", "settled"].find((level) =>
+    listings.some((listing) => listing.trust === level),
+  );
   const pages = Math.max(1, Math.ceil(model.entries.length / PER_PAGE));
   const at = Math.min(model.page, pages);
   const href = (n: number) => `${p}/seller/${model.payTo}${n > 1 ? `?page=${String(n)}` : ""}`;

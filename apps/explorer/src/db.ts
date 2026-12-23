@@ -170,6 +170,9 @@ export interface AccountTotalsTable {
   asset_verified: boolean;
   payments: BigintText;
   volume: BigintText;
+  /** Of these, payments a registered facilitator settled between two accounts. */
+  attributed_payments: ColumnType<string, string | number | bigint | undefined, string | number | bigint>;
+  attributed_volume: ColumnType<string, string | number | bigint | undefined, string | number | bigint>;
   first_at: Timestamp;
   last_at: Timestamp;
 }

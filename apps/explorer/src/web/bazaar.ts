@@ -109,7 +109,14 @@ export interface ListingVersion {
 
 /** An answer: the value, `none` (the Bazaar has no data for it), or `down` (no answer in time). */
 export type Answer<T> =
-  { readonly status: "ok"; readonly value: T } | { readonly status: "none" } | { readonly status: "down" };
+  | {
+      readonly status: "ok";
+      readonly value: T;
+      /** The Bazaar holds more than the value lists. */
+      readonly truncated?: boolean;
+    }
+  | { readonly status: "none" }
+  | { readonly status: "down" };
 
 /** A listing's usage, or `private` when its seller keeps usage private. */
 export type UsageAnswer = Answer<ResourceUsage> | { readonly status: "private" };
@@ -129,6 +136,9 @@ const DOWN = { status: "down" } as const;
  * own budget (429, or 503 with Retry-After). Never kept for other visitors.
  */
 const CUT = { status: "down", cut: true } as const;
+
+/** Whether an answer was cut short for the visitor who asked: never kept for others. */
+const isCut = (answer: { readonly status: string }) => (answer as { cut?: boolean }).cut === true;
 
 /** A Bazaar access key: `r402_<id>_<43 base64url characters>`. */
 export const BAZAAR_ACCESS_KEY = /^r402_[a-z0-9][a-z0-9-]{2,31}_[A-Za-z0-9_-]{43}$/;
@@ -160,7 +170,7 @@ export interface BazaarClientOptions {
   readonly timeoutMs?: number;
   /** How long answers are kept (default 60 s); a failure is kept for 5 s so a down Bazaar is not hammered. */
   readonly cacheMs?: number;
-  /** Largest answer read, in bytes (default 1 MiB). */
+  /** Largest answer read, in bytes (default 1 MiB; 4 MiB for a page of listings). */
   readonly maxBytes?: number;
   readonly metrics?: WebMetrics;
   readonly now?: () => number;
@@ -176,6 +186,8 @@ export interface BazaarClientOptions {
 const VERSIONS_PAGE = 25;
 /** Listings read for a network's pages: 5 pages of 100. */
 const MAX_LISTING_PAGES = 5;
+/** Largest page of listings read: more than the Bazaar's own page budget, so a few large listings fit. */
+const LISTINGS_MAX_BYTES = 4 * 1024 * 1024;
 const CACHE_ENTRIES = 2_000;
 
 type Json = Record<string, unknown>;
@@ -397,9 +409,13 @@ export class BazaarClient {
     return new BazaarSession(this, { client, deadline: this.#now() + (budgetMs ?? 3_000) });
   }
 
-  /** Every listing on this network that the Bazaar shows publicly, newest first (at most 500). */
-  listings(call: Call = {}): Promise<Answer<Listing[]>> {
-    return this.#cached("resources", async () => {
+  /**
+   * The listings on this network that the Bazaar shows publicly (at most 500), of one seller (its base
+   * account) when `payTo` is given. `truncated` when the Bazaar holds more. A list cut short by a page
+   * that failed goes to the visitor who asked only: the next one reads it again.
+   */
+  listings(call: Call = {}, payTo?: string): Promise<Answer<Listing[]>> {
+    return this.#cached(payTo === undefined ? "resources" : `resources:${payTo}`, async () => {
       const items: Listing[] = [];
       let asOf: string | undefined;
       // The offset counts the items the Bazaar sent, not the ones kept: a malformed or other-network
@@ -413,11 +429,14 @@ export class BazaarClient {
             network: this.network,
             limit: "100",
             offset: String(offset),
+            ...(payTo === undefined ? {} : { payTo }),
             ...(asOf === undefined ? {} : { asOf }),
           },
           call,
+          LISTINGS_MAX_BYTES,
         );
-        if (answer.status !== "ok") return page === 0 ? answer : { status: "ok", value: items };
+        if (answer.status !== "ok")
+          return page === 0 ? answer : { status: "ok", value: items, truncated: true, cut: true };
         const body = answer.value;
         const raw = isObject(body) && Array.isArray(body["items"]) ? body["items"] : [];
         for (const item of raw) {
@@ -428,9 +447,9 @@ export class BazaarClient {
         const pagination = isObject(body) && isObject(body["pagination"]) ? body["pagination"] : {};
         asOf = text(pagination["asOf"], 40);
         const total = count(pagination["total"]) ?? 0;
-        if (raw.length === 0 || offset >= total) break;
+        if (raw.length === 0 || offset >= total) return { status: "ok", value: items };
       }
-      return { status: "ok", value: items };
+      return { status: "ok", value: items, truncated: true };
     });
   }
 
@@ -565,17 +584,22 @@ export class BazaarClient {
   ): Promise<A> {
     const now = this.#now();
     const hit = this.#cache.get(key);
-    if (hit !== undefined && hit.until > now) return hit.answer as Promise<A>;
+    // An answer cut short for the visitor who asked first is not an answer for the ones who joined it:
+    // it is no longer kept by then, so they ask again on their own budget and deadline.
+    if (hit !== undefined && hit.until > now)
+      return (hit.answer as Promise<A>).then((settled) =>
+        isCut(settled) ? this.#cached<T, A>(key, load) : settled,
+      );
     const ttl = this.#options.cacheMs ?? 60_000;
     const answer = load().catch((): A => DOWN as unknown as A);
     this.#cache.delete(key);
     this.#cache.set(key, { until: now + ttl, answer });
     // A failure is kept briefly only, and one cut short by a page's deadline not at all.
     void answer.then((settled) => {
-      if (settled.status === "down") {
+      if (settled.status === "down" || isCut(settled)) {
         const entry = this.#cache.get(key);
         if (entry?.answer !== answer) return;
-        if ((settled as { cut?: boolean }).cut === true) this.#cache.delete(key);
+        if (isCut(settled)) this.#cache.delete(key);
         else this.#cache.set(key, { until: this.#now() + 5_000, answer });
       }
     });
@@ -591,7 +615,13 @@ export class BazaarClient {
    * One GET with a time limit covering the body, no redirects and a size cap. A 404 is `none`, with the
    * error body's reason when it has one; anything else that is not a 200 with JSON is `down`.
    */
-  async #get(route: string, path: string, query: Readonly<Record<string, string>>, call: Call): Promise<Raw> {
+  async #get(
+    route: string,
+    path: string,
+    query: Readonly<Record<string, string>>,
+    call: Call,
+    maxBytes = 1024 * 1024,
+  ): Promise<Raw> {
     const url = new URL(path, this.#base);
     for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
     const timeout = this.#options.timeoutMs ?? 2_500;
@@ -624,7 +654,7 @@ export class BazaarClient {
         if (refused) outcome = "limited";
         return refused ? CUT : DOWN;
       }
-      const raw = await readCapped(response, this.#options.maxBytes ?? 1024 * 1024);
+      const raw = await readCapped(response, this.#options.maxBytes ?? maxBytes);
       if (response.status === 404) {
         // A route the Bazaar does not serve answers 404 too, often without a JSON body.
         outcome = "none";
@@ -687,8 +717,9 @@ export class BazaarSession {
     return this.#client.network;
   }
 
-  listings(): Promise<Answer<Listing[]>> {
-    return this.#client.listings(this.#call);
+  /** The network's listings, or one seller's. */
+  listings(payTo?: string): Promise<Answer<Listing[]>> {
+    return this.#client.listings(this.#call, payTo);
   }
 
   listing(id: string): Promise<Answer<Listing>> {

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readSecretFile } from "./secret-file.ts";
 import {
   LedgerSourceError,
   checkLumeusKey,
@@ -68,14 +68,22 @@ const TESTNET_HORIZON = "https://horizon-testnet.stellar.org";
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
+/** The secret in `file`, which the variable `name` names; refused when others could read or change it. */
+export function secretFile(name: string, file: string): string {
+  try {
+    return readSecretFile(file);
+  } catch (error) {
+    throw new ExplorerConfigError(
+      "config_secret_unreadable",
+      `${name} ${error instanceof Error ? error.message : "cannot be read"}`,
+    );
+  }
+}
+
 export function secret(env: Env, name: string): string | undefined {
   const file = env[`${name}_FILE`];
   if (file !== undefined && file !== "") {
-    try {
-      return readFileSync(file, "utf8").trim();
-    } catch {
-      throw new ExplorerConfigError("config_secret_unreadable", `${name}_FILE cannot be read`);
-    }
+    return secretFile(`${name}_FILE`, file);
   }
   const value = env[name];
   return value === undefined || value === "" ? undefined : value;
@@ -100,12 +108,7 @@ export function lumeusKey(
   }
   const file = env[`${prefix}_LUMEUS_KEY_FILE`];
   if (file === undefined || file === "") return undefined;
-  let key: string;
-  try {
-    key = readFileSync(file, "utf8").trim();
-  } catch {
-    throw new ExplorerConfigError("config_secret_unreadable", `${prefix}_LUMEUS_KEY_FILE cannot be read`);
-  }
+  const key = secretFile(`${prefix}_LUMEUS_KEY_FILE`, file);
   try {
     checkLumeusKey(key, network, options);
   } catch (error) {

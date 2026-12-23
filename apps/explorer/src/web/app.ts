@@ -1,3 +1,4 @@
+import type { ServerResponse } from "node:http";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { Hono, type Context } from "hono";
 import { routePath } from "hono/route";
@@ -24,6 +25,7 @@ import { cacheHeaders, matchesEtag, type CacheKind, type Versions } from "./cach
 import type { LayoutOptions } from "./components.ts";
 import { securityHeaders } from "./csp.ts";
 import {
+  shortKey,
   NETWORK_VIEWS,
   baseAccount,
   rpcCommand,
@@ -36,7 +38,7 @@ import type { LiveLookup } from "./live-lookup.ts";
 import { TokenBuckets } from "./live-lookup.ts";
 import type { WebMetrics } from "./metrics.ts";
 import { accountPage, FEE_ROLES } from "./pages/account.ts";
-import { accountSample, indexState, readerDatabase, topAccounts } from "../api/queries-a.ts";
+import { accountSample, indexState, Memo, readerDatabase, topAccounts } from "../api/queries-a.ts";
 import { usdcContract, type PageContext } from "./pages/context.ts";
 import { ecosystemPage } from "./pages/ecosystem.ts";
 import {
@@ -326,6 +328,7 @@ export function createExplorerApp(options: ExplorerAppOptions): Hono {
     }),
   );
   let inFlight = 0;
+  const inFlightOf = new Map<string, number>();
   const maxInFlight = options.maxInFlight ?? 32;
   app.use("*", async (c, next) => {
     if (c.req.method !== "GET" && c.req.method !== "HEAD") throw explorerError("explorer_method_not_allowed");
@@ -333,23 +336,40 @@ export function createExplorerApp(options: ExplorerAppOptions): Hono {
       await next();
       return;
     }
-    const wait = limiter.take(clientKey(clientAddress(c as Context, hops)));
+    const client = clientKey(clientAddress(c as Context, hops));
+    const wait = limiter.take(client);
     if (wait > 0) {
       options.metrics?.rateLimited.inc();
       throw explorerError("explorer_rate_limited", { details: { retryAfter: wait } });
     }
-    if (inFlight >= maxInFlight) {
+    const own = inFlightOf.get(client) ?? 0;
+    if (inFlight >= maxInFlight || own >= Math.max(1, Math.ceil(maxInFlight / 4))) {
       throw explorerError("explorer_unavailable", {
         reason: "The Explorer is answering as many requests as it can; retry shortly.",
         details: { retryAfter: 1 },
       });
     }
     inFlight++;
-    try {
-      await next();
-    } finally {
+    inFlightOf.set(client, own + 1);
+    const release = () => {
       inFlight--;
+      const left = (inFlightOf.get(client) ?? 1) - 1;
+      if (left > 0) inFlightOf.set(client, left);
+      else inFlightOf.delete(client);
+    };
+    // The place is held until the answer has been delivered (or its connection closed), not only
+    // computed: a client that does not read keeps its own places busy, and at most a quarter of all.
+    const outgoing = (c.env as { outgoing?: ServerResponse } | undefined)?.outgoing;
+    if (outgoing === undefined || outgoing.closed) {
+      try {
+        await next();
+      } finally {
+        release();
+      }
+      return;
     }
+    outgoing.once("close", release);
+    await next();
   });
 
   app.onError((error, c) => {
@@ -363,7 +383,7 @@ export function createExplorerApp(options: ExplorerAppOptions): Hono {
     const versions = { rules: RULES_VERSION, registry: "none" };
     if (isApi(c)) return send(c, JSON.stringify(body), "json", "volatile", versions, known.status);
     const entry =
-      (c.req.path.startsWith("/testnet") ? served.get("stellar:testnet") : undefined) ?? defaultServed;
+      (/^\/testnet(?:\/|$)/.test(c.req.path) ? served.get("stellar:testnet") : undefined) ?? defaultServed;
     if (entry === undefined) return send(c, known.reason, "text", "volatile", versions, known.status);
     // The path without the network prefix: the network switch opens it on the other network.
     const path = c.req.path.slice(entry.view.prefix.length, entry.view.prefix.length + 200);
@@ -893,7 +913,8 @@ export function createExplorerApp(options: ExplorerAppOptions): Hono {
   }
 
   // What the overview polls: the chain's newest ledger and how far the index has read. Never cached by
-  // a proxy, and cheap: one shared RPC read per few seconds and one indexed query.
+  // a proxy, and cheap: viewers share one RPC read and one read of the index per few seconds.
+  const states = new Memo<Awaited<ReturnType<typeof indexState>>>(3_000);
   app.get("/api/v1/:network/status", async (c) => {
     const entry = apiNetwork(c.req.param("network"));
     keyset("status", queryOf(c));
@@ -902,7 +923,9 @@ export function createExplorerApp(options: ExplorerAppOptions): Hono {
       entry.tip?.latest(),
       database === undefined
         ? undefined
-        : indexState(database, entry.network, entry.epoch.id).catch(() => undefined),
+        : states
+            .get(entry.network, Date.now(), () => indexState(database, entry.network, entry.epoch.id))
+            .catch(() => undefined),
     ]);
     const indexedThrough = state?.syncedThrough ?? null;
     const behindLedgers =
@@ -990,8 +1013,8 @@ export function createExplorerApp(options: ExplorerAppOptions): Hono {
   }
 
   /** The Bazaar's listings of this network, or `none` when it has no Bazaar. */
-  function listingsOf(bazaar: BazaarSession | undefined): Promise<Answer<Listing[]>> {
-    return bazaar === undefined ? Promise.resolve({ status: "none" }) : bazaar.listings();
+  function listingsOf(bazaar: BazaarSession | undefined, payTo?: string): Promise<Answer<Listing[]>> {
+    return bazaar === undefined ? Promise.resolve({ status: "none" }) : bazaar.listings(payTo);
   }
 
   /** Listings grouped by seller, with each seller's received payments from the index. */
@@ -1300,7 +1323,7 @@ export function createExplorerApp(options: ExplorerAppOptions): Hono {
         feePaidFor === undefined
           ? sampleOf(false)
           : soft(() => sampleOf(true)).then((found) => found ?? sampleOf(false)),
-        listingsOf(bazaar).then((answer): Answer<readonly Listing[]> =>
+        listingsOf(bazaar, parsed.address).then((answer): Answer<readonly Listing[]> =>
           answer.status === "ok"
             ? {
                 status: "ok",
@@ -1308,7 +1331,7 @@ export function createExplorerApp(options: ExplorerAppOptions): Hono {
               }
             : answer,
         ),
-        entry.holdings?.holdings(parsed.address),
+        entry.holdings?.holdings(parsed.address, clientKey(clientAddress(c, hops))),
       ]);
       const seller = listings.status === "ok" && listings.value.length > 0;
       const received =
@@ -1419,7 +1442,13 @@ export function createExplorerApp(options: ExplorerAppOptions): Hono {
           });
       const query = bazaarQuery((name) => c.req.queries(name) ?? []);
       const bazaar = bazaarFor(c, entry);
-      const catalog = bazaar === undefined ? ({ status: "none" } as const) : await loadCatalog(bazaar);
+      const catalog =
+        bazaar === undefined
+          ? ({ status: "none" } as const)
+          : await loadCatalog(bazaar, {
+              totals: (sellers) =>
+                soft(() => options.reader.sellerTotals(entry.network, entry.epoch.id, sellers)),
+            });
       return send(c, servicesPage(pageContext(entry), { catalog, query }), "html", "listing", entry.versions);
     });
 
@@ -1447,7 +1476,7 @@ export function createExplorerApp(options: ExplorerAppOptions): Hono {
       const [usage, versions, listings, seller] = await Promise.all([
         published ? bazaar.resourceUsage(id) : ({ status: "none" } as const),
         bazaar.versions(id),
-        published ? bazaar.listings() : ({ status: "none" } as const),
+        published ? bazaar.listings(payTo) : ({ status: "none" } as const),
         published ? bazaar.sellerUsage(payTo) : ({ status: "none" } as const),
       ]);
       // Only payments that paid the listing's payTo on chain count as its payments.
@@ -1493,9 +1522,10 @@ export function createExplorerApp(options: ExplorerAppOptions): Hono {
           recent,
           more,
           sellerCount: sellerListings?.length,
-          sellerName: serviceName(
-            sellerListings !== undefined && sellerListings.length > 0 ? sellerListings : [listing.value],
-          ),
+          sellerName:
+            serviceName(
+              sellerListings !== undefined && sellerListings.length > 0 ? sellerListings : [listing.value],
+            ) || shortKey(payTo),
         }),
         "html",
         "listing",
@@ -1517,7 +1547,7 @@ export function createExplorerApp(options: ExplorerAppOptions): Hono {
         });
       if (entry.bazaar === undefined || !/^[GC][A-Z2-7]{55}$/.test(payTo)) throw notFound();
       const bazaar = entry.bazaar.forRequest(clientKey(clientAddress(c, hops)), options.bazaarBudgetMs);
-      const catalog = await loadCatalog(bazaar);
+      const catalog = await loadCatalog(bazaar, { payTo });
       if (catalog.status === "down")
         throw explorerError("explorer_unavailable", {
           reason: "The Bazaar did not answer in time; retry shortly.",
@@ -1603,7 +1633,9 @@ export function createExplorerApp(options: ExplorerAppOptions): Hono {
             ? options.reader.payments(entry.network, entry.epoch.id, { shaped: true }, latest)
             : options.reader.facilitatorSettlements(entry.network, entry.epoch.id, facilitator.id, latest),
         ),
-        sponsor === undefined ? undefined : entry.holdings?.holdings(sponsor),
+        sponsor === undefined
+          ? undefined
+          : entry.holdings?.holdings(sponsor, clientKey(clientAddress(c, hops))),
       ]);
       return send(
         c,

@@ -20,6 +20,7 @@ import {
   type Manifest,
   type ManifestFile,
 } from "../rebuild/rebuild.ts";
+import { displayContract } from "../web/format.ts";
 import { discoveredThrough, settlementFromRow, storedRoute, type StoredRoute } from "../store.ts";
 import { loadNetworkWindow, type NetworkWindowDocument } from "../window/window.ts";
 
@@ -142,6 +143,11 @@ export interface ReportDocument {
       { readonly code: string | null; readonly issuer: string | null; readonly verified: boolean }
     >
   >;
+  /**
+   * Token contracts left out of `assets` and of every volume here, when more than `REPORT_ASSETS` were
+   * seen: anyone can pay with a token of their own. The manifest's aggregates.json holds them all.
+   */
+  readonly assetsOmitted?: number;
   readonly manifestSha256: string;
   /** Rebuilds this manifest from the public data lake: the same ledger list, rules and registry. */
   readonly rebuildCommand: string;
@@ -172,6 +178,51 @@ export interface ComputedReport {
 export interface ReportSinks {
   settlement(line: string): void | Promise<void>;
   failedAttempt(line: string): void | Promise<void>;
+}
+
+/** Token contracts the report names, the most paid with first. */
+export const REPORT_ASSETS = 200;
+
+/** The public Horizon a full scan's ledger hashes are checked against. */
+const PUBLIC_HORIZON: Readonly<Record<IndexNetwork, string>> = {
+  "stellar:pubnet": "https://horizon.stellar.org",
+  "stellar:testnet": "https://horizon-testnet.stellar.org",
+};
+
+/** The contracts the report names: the network's known assets, verified ones, then the most used. */
+function shownAssets(
+  network: IndexNetwork,
+  assets: ReadonlyMap<string, { readonly verified: boolean }>,
+  payments: ReadonlyMap<string, number>,
+): ReadonlySet<string> {
+  const usdc = displayContract(network, "USDC");
+  const rank = (contract: string) => (contract === usdc ? Infinity : (payments.get(contract) ?? 0));
+  return new Set(
+    [...assets.keys()]
+      .sort(
+        (a, b) =>
+          rank(b) - rank(a) ||
+          Number(assets.get(b)?.verified) - Number(assets.get(a)?.verified) ||
+          a.localeCompare(b),
+      )
+      .slice(0, REPORT_ASSETS),
+  );
+}
+
+/** The totals with the volumes of `shown` contracts only. */
+function withAssets(aggregates: Aggregates, shown: ReadonlySet<string>): Aggregates {
+  const cut = (value: unknown): unknown => {
+    if (typeof value !== "object" || value === null) return value;
+    return Object.fromEntries(
+      Object.entries(value).map(([key, inner]) => [
+        key,
+        key === "volume" && typeof inner === "object" && inner !== null
+          ? Object.fromEntries(Object.entries(inner as object).filter(([contract]) => shown.has(contract)))
+          : cut(inner),
+      ]),
+    );
+  };
+  return cut(aggregates) as Aggregates;
 }
 
 class FileDigest {
@@ -249,6 +300,7 @@ export async function computeReport(
       const rowVersions = new Set<string>();
       const rowRules = new Set<string>();
       const assets = new Map<string, { code: string | null; issuer: string | null; verified: boolean }>();
+      const paymentsOf = new Map<string, number>();
 
       // Only rows of the listed ledgers count, whatever else the tables hold, so the report always equals
       // a rebuild of its manifest's ledger list.
@@ -260,6 +312,7 @@ export async function computeReport(
         settlements.add(line);
         rowVersions.add(row.registryVersion);
         rowRules.add(row.rulesVersion);
+        paymentsOf.set(row.asset.contract, (paymentsOf.get(row.asset.contract) ?? 0) + 1);
         if (!assets.has(row.asset.contract)) {
           assets.set(row.asset.contract, {
             code: row.asset.verified ? row.asset.code : null,
@@ -346,6 +399,7 @@ export async function computeReport(
       };
       const manifestText = `${canonicalJson(manifest)}\n`;
       const name = networkName(network);
+      const shown = shownAssets(network, assets, paymentsOf);
       const document: ReportDocument = {
         network,
         epoch: epoch.id,
@@ -377,11 +431,14 @@ export async function computeReport(
           [...rowVersions].every((version) => version === registry.registryVersion) &&
           [...rowRules].every((version) => version === RULES_VERSION) &&
           failedLedgers.length === 0,
-        aggregates,
-        assets: Object.fromEntries([...assets].sort(([a], [b]) => a.localeCompare(b))),
+        aggregates: shown.size === assets.size ? aggregates : withAssets(aggregates, shown),
+        assets: Object.fromEntries(
+          [...assets].filter(([contract]) => shown.has(contract)).sort(([a], [b]) => a.localeCompare(b)),
+        ),
+        ...(shown.size === assets.size ? {} : { assetsOmitted: assets.size - shown.size }),
         manifestSha256: sha256(manifestText),
         rebuildCommand: `pnpm explorer:rebuild --network ${name} --ledgers-from manifest.json`,
-        auditCommand: `pnpm explorer:rebuild --network ${name} --from ${String(coverage.from)} --to ${String(coverage.to)}`,
+        auditCommand: `pnpm explorer:rebuild --network ${name} --from ${String(coverage.from)} --to ${String(coverage.to)} --anchor-horizon ${PUBLIC_HORIZON[network]}`,
       };
       return { document, manifest, manifestText, aggregatesText };
     });

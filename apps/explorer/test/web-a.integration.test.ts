@@ -67,6 +67,8 @@ beforeAll(async () => {
     asset_verified: true,
     payments: rows.length,
     volume,
+    attributed_payments: rows.length,
+    attributed_volume: volume,
     first_at: rows[0]?.closedAt ?? exact.closedAt,
     last_at: rows.at(-1)?.closedAt ?? exact.closedAt,
   });

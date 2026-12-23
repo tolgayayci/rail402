@@ -283,6 +283,31 @@ describe("Lumeus Activity walks", () => {
     }
   });
 
+  it("refuses next links that never advance", async () => {
+    const key = `/accounts/${SPONSOR}/activity?order=asc&since_ledger=${String(SINCE)}&until_ledger=${String(UNTIL)}`;
+    const first = RECORDING.pages[key] as { _embedded: object };
+    const empty = { ...first, range_complete: false, _embedded: { ...first._embedded, records: [] } };
+    for (const [cursor, most] of [
+      [() => "same", 3],
+      [(index: number) => `c${String(index)}`, 1_100],
+    ] as const) {
+      const fake = fakeActivity({
+        override: (_call, index) =>
+          Response.json({
+            ...empty,
+            _links: { next: { href: `/accounts/${SPONSOR}/activity?cursor=${cursor(index)}` } },
+          }),
+      });
+      await expect(
+        activity(fake).walk({ kind: "account", address: SPONSOR }, SINCE, UNTIL),
+      ).rejects.toMatchObject({
+        code: "lumeus_response_invalid",
+        message: expect.stringContaining("do not advance") as string,
+      });
+      expect(fake.calls.length).toBeLessThan(most);
+    }
+  });
+
   it("refuses pages that leave the window, the read view or the network", async () => {
     const page = RECORDING.pages[
       `/contracts/${UPTO_CONTRACT}/activity?order=asc&since_ledger=${String(SINCE)}&until_ledger=${String(UNTIL)}`

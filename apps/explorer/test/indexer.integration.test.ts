@@ -267,7 +267,7 @@ describe("the registry-scope indexer", () => {
         reproducible: true,
         discovery: { source: "lumeus", ledgersRead: 3, bytes: { lake: 3, rpc: 0 } },
         rebuildCommand: "pnpm explorer:rebuild --network testnet --ledgers-from manifest.json",
-        auditCommand: `pnpm explorer:rebuild --network testnet --from ${String(FROM)} --to ${String(TO)}`,
+        auditCommand: `pnpm explorer:rebuild --network testnet --from ${String(FROM)} --to ${String(TO)} --anchor-horizon https://horizon-testnet.stellar.org`,
       });
       expect(published.manifest).toMatchObject({
         scope: "registry",
@@ -1100,6 +1100,35 @@ describe("commits sharing one database", () => {
         .execute();
       expect(totals).toEqual([{ payments: "2" }]);
     }
+    // What the commits added up equals a recomputation from every row.
+    const kept = {
+      accounts: sql`SELECT address, role, asset_contract, payments, volume, attributed_payments,
+                           attributed_volume, first_at, last_at
+                      FROM account_totals ORDER BY address, role, asset_contract`,
+      sellers: sql`SELECT pay_to, exact, upto, payers FROM seller_summaries ORDER BY pay_to`,
+      days: sql`SELECT day, tier, facilitator_id, scheme, asset_contract, self_payment, payments, volume
+                  FROM daily_aggregates ORDER BY day, tier, facilitator_id, scheme, asset_contract, self_payment`,
+    };
+    const recomputed = {
+      accounts: sql`
+        SELECT address, role, asset_contract, count(*) AS payments, sum(amount) AS volume,
+               count(*) FILTER (WHERE tier IN ('rail402', 'facilitator') AND payer <> pay_to) AS attributed_payments,
+               coalesce(sum(amount) FILTER (WHERE tier IN ('rail402', 'facilitator') AND payer <> pay_to), 0)
+                 AS attributed_volume,
+               min(closed_at) AS first_at, max(closed_at) AS last_at
+          FROM settlements CROSS JOIN LATERAL (VALUES (payer, 'payer'), (pay_to, 'payTo')) side (address, role)
+         GROUP BY address, role, asset_contract ORDER BY address, role, asset_contract`,
+      sellers: sql`
+        SELECT pay_to, count(*) FILTER (WHERE scheme = 'exact') AS exact,
+               count(*) FILTER (WHERE scheme = 'upto') AS upto, count(DISTINCT payer) AS payers
+          FROM settlements GROUP BY pay_to ORDER BY pay_to`,
+      days: sql`
+        SELECT (closed_at AT TIME ZONE 'UTC')::date AS day, tier, coalesce(facilitator_id, '') AS facilitator_id,
+               scheme, asset_contract, payer = pay_to AS self_payment, count(*) AS payments, sum(amount) AS volume
+          FROM settlements GROUP BY 1, 2, 3, 4, 5, 6 ORDER BY 1, 2, 3, 4, 5, 6`,
+    };
+    for (const name of ["accounts", "sellers", "days"] as const)
+      expect((await kept[name].execute(db)).rows, name).toEqual((await recomputed[name].execute(db)).rows);
     // A ledger that is no longer pending is never written twice.
     expect(await commit(6_400_000, "dd".repeat(32), template.payTo)).toBe(false);
     expect(await count(db, "settlements")).toBe(41);

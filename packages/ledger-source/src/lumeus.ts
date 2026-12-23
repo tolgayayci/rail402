@@ -29,6 +29,8 @@ export function lumeusHostNetwork(host: string): LumeusNetwork | undefined {
 }
 
 const KEY = /^lum_(test|live)_[A-Za-z0-9_-]{8,256}$/;
+/** Pages without a record a walk follows in a row before it gives up. */
+const MAX_EMPTY_PAGES = 1_000;
 const PUBLISHABLE_KEY = /^lum_pub_(test|live)_[A-Za-z0-9_-]{8,256}$/;
 
 /** Whether `key` has the shape of a Lumeus publishable key (`lum_pub_test_…` or `lum_pub_live_…`). */
@@ -372,6 +374,10 @@ export class LumeusActivity {
     let pinned: ReadView | undefined;
     let newest = since;
     let seen = 0;
+    // A walk that never ends would hold its route for good: no link twice, and few pages in a row that
+    // bring no record.
+    const visited = new Set<string>([url.href]);
+    let empty = 0;
     for (;;) {
       const page = parsePage(await this.#get(url), route, since, until);
       if (pinned === undefined) pinned = page.readView;
@@ -401,6 +407,11 @@ export class LumeusActivity {
       if (!page.complete) {
         yield { readView: pinned, records: page.records, complete: false, scannedThrough: undefined };
         url = this.#next(page.next, path);
+        empty = page.records.length === 0 ? empty + 1 : 0;
+        if (visited.has(url.href) || empty > MAX_EMPTY_PAGES) {
+          throw new LumeusError("lumeus_response_invalid", `${path}: the next links do not advance`);
+        }
+        visited.add(url.href);
         continue;
       }
       let scanned = page.scannedThrough;
