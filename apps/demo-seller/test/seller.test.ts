@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { READINESS_RETRY_MS, onceReady } from "../src/metered.ts";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -594,7 +595,7 @@ describe("demo seller limits on paid requests", () => {
       expect(Number(limited.retryAfter)).toBeGreaterThan(0);
       expect(paid.calls.verify).toBe(2);
       // Another client's payment, the same client's unpaid request and the free routes still pass.
-      expect((await pay(origin, header, "203.0.113.8")).code).toBe(REFUSED);
+      expect((await pay(origin, header, "203.0.114.8")).code).toBe(REFUSED);
       const unpaid = await fetch(`${origin}/weather?city=Ankara`, { headers: { "x-forwarded-for": client } });
       expect(await answer(unpaid)).toMatchObject({ status: 402, code: "Payment required" });
       expect((await fetch(`${origin}/health`, { headers: { "x-forwarded-for": client } })).status).toBe(200);
@@ -609,7 +610,7 @@ describe("demo seller limits on paid requests", () => {
     const { app, origin } = await listen(paid.client, { perClient: 2, global: 3 });
     try {
       const header = await shapedPayment(origin);
-      const clients = ["198.51.100.1", "198.51.100.2", "198.51.100.3", "198.51.100.4", "198.51.100.5"];
+      const clients = ["198.51.1.1", "198.51.2.1", "198.51.3.1", "198.51.4.1", "198.51.5.1"];
       expect(await codesOf(origin, header, clients)).toEqual([REFUSED, REFUSED, REFUSED, LIMITED, LIMITED]);
       expect(paid.calls.verify).toBe(3);
       // The metered route draws on the same limits.
@@ -618,7 +619,7 @@ describe("demo seller limits on paid requests", () => {
       const metered = await fetch(`${origin}/history?city=Ankara&days=3`, {
         headers: {
           "payment-signature": encodePaymentSignatureHeader(paymentFor(required, { authorization: "AAAA" })),
-          "x-forwarded-for": "198.51.100.6",
+          "x-forwarded-for": "198.51.6.1",
         },
       });
       expect(await answer(metered)).toMatchObject({ status: 402, code: LIMITED });
@@ -740,10 +741,60 @@ describe("demo seller limits on paid requests", () => {
       expect(paid.calls.verify).toBe(2);
       // Free calls are not counted; another client's paid call is its own.
       expect((await post(call("tools/list", {}))).status).toBe(200);
-      expect(errorsOf((await post(paidCall(), "203.0.113.10")).body)).toEqual([REFUSED]);
+      expect(errorsOf((await post(paidCall(), "203.0.10.1")).body)).toEqual([REFUSED]);
       expect(paid.calls.verify).toBe(3);
     } finally {
       await mcp.close();
+      await close(app);
+    }
+  });
+
+  it("gives one network of clients at most a quarter of the shared limit", () => {
+    const limits = new PaidRequestLimits({ perClient: 20, global: 120 }, () => 0);
+    const taken = (addresses: readonly string[]) =>
+      addresses.filter((address) => limits.admit(address) === 0).length;
+    const neighbours = Array.from({ length: 200 }, (_, i) => `203.0.113.${String(i)}`);
+    expect(taken(neighbours)).toBe(30);
+    // The /56s of one /48 share its part too, and other networks still have theirs.
+    const blocks = Array.from({ length: 200 }, (_, i) => `2001:db8:1:${(i * 256).toString(16)}::1`);
+    expect(taken(blocks)).toBe(30);
+    expect(limits.admit("198.51.100.1")).toBe(0);
+  });
+
+  it("asks the facilitator again only some time after it failed", async () => {
+    let clock = 0;
+    let asked = 0;
+    let up = false;
+    const ready = onceReady(
+      () => {
+        asked += 1;
+        return up ? Promise.resolve() : Promise.reject(new Error("down"));
+      },
+      () => clock,
+    );
+    for (let i = 0; i < 5; i += 1) await expect(ready()).rejects.toThrow("down");
+    expect(asked).toBe(1);
+    up = true;
+    clock = READINESS_RETRY_MS;
+    await ready();
+    clock *= 10;
+    await ready();
+    expect(asked).toBe(2);
+  });
+
+  it("refuses an encoded slash in a path, and an MCP call without a JSON body", async () => {
+    const { app, origin } = await listen(refusingFacilitator().client, { perClient: 2, global: 10 });
+    try {
+      for (const id of ["a%2Fb", "a%2fb", "a%5Cb"])
+        expect((await fetch(`${origin}/users/${id}`)).status).toBe(400);
+      expect((await fetch(`${origin}/users/42`)).status).toBe(402);
+      const plain = await fetch(`${origin}/mcp`, {
+        method: "POST",
+        headers: { "content-type": "text/plain" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      expect(plain.status).toBe(415);
+    } finally {
       await close(app);
     }
   });
@@ -855,7 +906,7 @@ describe("demo seller configuration", () => {
   it("limits paid requests per client and in total, at most what the facilitator allows one address", () => {
     // Each paid request costs a verify and a settle; the facilitator's default is 600 per minute.
     const { paidLimits } = sellerConfig({ PAY_TO: payTo });
-    expect(paidLimits).toEqual({ perClient: 60, global: 120 });
+    expect(paidLimits).toEqual({ perClient: 20, global: 120 });
     expect(paidLimits.global * 2).toBeLessThan(600);
     expect(
       sellerConfig({ PAY_TO: payTo, PAID_PER_MINUTE: "10", PAID_GLOBAL_PER_MINUTE: "50" }).paidLimits,

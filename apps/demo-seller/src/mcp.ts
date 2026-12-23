@@ -21,7 +21,7 @@ import {
   type McpToolDeclaration,
   type PaymentOption,
 } from "@rail402.dev/sdk/seller";
-import { MAX_FORECAST_HOURS, declareHourlyForecast, hourlyForecastFor } from "./metered.ts";
+import { MAX_FORECAST_HOURS, declareHourlyForecast, hourlyForecastFor, onceReady } from "./metered.ts";
 
 export interface McpHandlerOptions {
   readonly resourceServer: x402ResourceServer;
@@ -137,18 +137,6 @@ const json = (value: Record<string, unknown>): JsonToolResult => ({
 /** At most this many endpoints' declarations are kept when the endpoint comes from requests. */
 const MAX_ENDPOINTS = 8;
 
-/** Initializes a resource server once (it reads the facilitator's /supported); a failure is retried. */
-function initializer(server: x402ResourceServer): () => Promise<void> {
-  let ready: Promise<void> | undefined;
-  return () => {
-    ready ??= server.initialize().catch((error: unknown) => {
-      ready = undefined;
-      throw error;
-    });
-    return ready;
-  };
-}
-
 /** Promises cached per endpoint: at most `MAX_ENDPOINTS`, and a failed one is built again next time. */
 function perEndpoint<T>(build: (endpoint: string) => Promise<T>): (endpoint: string) => Promise<T> {
   const cache = new Map<string, Promise<T>>();
@@ -165,7 +153,8 @@ function perEndpoint<T>(build: (endpoint: string) => Promise<T>): (endpoint: str
 }
 
 export function mcpHandler(options: McpHandlerOptions): McpHandler {
-  const initialize = initializer(options.resourceServer);
+  // Reads the facilitator's /supported once; a failure is retried later.
+  const initialize = onceReady(() => options.resourceServer.initialize());
 
   const paidTools = perEndpoint(async (endpoint) => {
     await initialize();

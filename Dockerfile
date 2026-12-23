@@ -17,6 +17,8 @@ RUN pnpm models:fetch /models
 RUN pnpm --filter @rail402.dev/service deploy --prod --legacy /out \
   # onnxruntime-node bundles binaries for every platform; the image only runs on Linux.
   && find /out/node_modules -type d -path "*onnxruntime-node/bin/napi-v6/*" \( -name win32 -o -name darwin \) -prune -exec rm -rf {} +
+# The deploy resolves again: every package it installed must be the one the lockfile holds.
+RUN node tools/license-gate/src/deployed-lockfile.ts pnpm-lock.yaml /out
 
 FROM ${NODE_IMAGE} AS runtime
 ARG RAIL402_VERSION=dev

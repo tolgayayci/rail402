@@ -17,6 +17,8 @@ RUN pnpm --filter "@rail402.dev/explorer^..." run build
 # templates and its dependencies' published files. No tests, fixtures or other workspace files.
 RUN pnpm --filter @rail402.dev/explorer deploy --prod --legacy /out \
   && test -f /out/src/main.ts && test ! -e /out/test
+# The deploy resolves again: every package it installed must be the one the lockfile holds.
+RUN node tools/license-gate/src/deployed-lockfile.ts pnpm-lock.yaml /out
 
 FROM ${NODE_IMAGE} AS runtime
 ARG RAIL402_COMMIT=""

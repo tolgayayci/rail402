@@ -125,9 +125,9 @@ export {
  */
 export function createSeller(options: SellerOptions): Express {
   const network = options.network ?? NETWORK;
-  // An idempotent facilitator such as Rail402 answers every /settle of one payment with its success,
-  // and copies of a payment sent together all pass /verify before the first one settles. Every
-  // resource server settles through this client, so a payment is served once whatever its flow.
+  // Copies of a payment sent together all pass /verify before the first one settles, and a facilitator
+  // may answer each /settle with the same success. Every resource server settles through this client,
+  // so a payment is served once whatever its flow and its facilitator.
   const facilitator = withSettleDedupe(
     options.facilitator ?? new HTTPFacilitatorClient({ url: DEFAULT_FACILITATOR_URL }),
   );
@@ -204,6 +204,15 @@ export function createSeller(options: SellerOptions): Express {
 
   const app = express();
   app.set("trust proxy", options.trustProxy ?? 0);
+  // Express decodes a path parameter after matching, and the payment middleware decodes the path before:
+  // an encoded slash would make the two disagree on which route a request is for.
+  app.use((req, res, next) => {
+    if (/%2f|%5c/i.test(req.path)) {
+      res.status(400).json({ error: "The path must not contain an encoded slash or backslash." });
+      return;
+    }
+    next();
+  });
   app.use(express.json({ limit: "16kb" }));
   // Before the payment middleware and the MCP endpoint: the limits key each payment by its client.
   app.use(limits.track);
@@ -286,6 +295,18 @@ export function createSeller(options: SellerOptions): Express {
           },
         }),
     ...(options.publicUrl === undefined ? {} : { publicUrl: options.publicUrl }),
+  });
+  // Without a parsed body the MCP transport would read the request itself, past the size limit above.
+  app.post("/mcp", (req, res, next) => {
+    if (req.body !== undefined) {
+      next();
+      return;
+    }
+    res.status(415).json({
+      jsonrpc: "2.0",
+      error: { code: -32000, message: "Send a JSON body with Content-Type: application/json." },
+      id: null,
+    });
   });
   app.post("/mcp", mcp.post);
   app.all("/mcp", mcp.other);

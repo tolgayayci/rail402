@@ -40,7 +40,7 @@ docker run --rm -p 8080:8080 -e PAY_TO=G... rail402-demo-seller
 | `ASSET`                  | Circle USDC on the network               | `C…:DECIMALS` of the token prices are paid in                                                                      |
 | `METERED`                | `true` on testnet, `false` on pubnet     | Serve the `upto` route and tool (they need a facilitator serving `upto`)                                           |
 | `PUBLIC_URL`             | each request's scheme and host           | The public origin the MCP tools are declared at                                                                    |
-| `PAID_PER_MINUTE`        | `60`                                     | Payments from one client the seller asks the facilitator about per minute                                          |
+| `PAID_PER_MINUTE`        | `20`                                     | Payments from one client the seller asks the facilitator about per minute                                          |
 | `PAID_GLOBAL_PER_MINUTE` | `120`                                    | The same for all clients together                                                                                  |
 | `PORT`                   | `8080`                                   |                                                                                                                    |
 | `TRUST_PROXY_HOPS`       | `0`                                      | Reverse proxies in front, exactly, so 402 responses name the public https URL and limits see each client's address |

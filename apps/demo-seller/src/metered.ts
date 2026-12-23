@@ -64,30 +64,46 @@ export function meteredOption(
   });
 }
 
+/** How long a failed check of the facilitator is answered from memory before it is tried again. */
+export const READINESS_RETRY_MS = 30_000;
+
+/**
+ * Runs `check` once it is first needed and remembers its success. A failure is kept for
+ * `READINESS_RETRY_MS`: unpaid requests reach these checks, and must not each make the seller call its
+ * facilitator, whose limits it shares with its buyers.
+ */
+export function onceReady(check: () => Promise<void>, now: () => number = Date.now): () => Promise<void> {
+  let ready: Promise<void> | undefined;
+  let failedAt: number | undefined;
+  return () => {
+    if (failedAt !== undefined && now() - failedAt >= READINESS_RETRY_MS) {
+      ready = undefined;
+      failedAt = undefined;
+    }
+    ready ??= check().catch((error: unknown) => {
+      failedAt = now();
+      throw error;
+    });
+    return ready;
+  };
+}
+
 /**
  * Reads the facilitator's /supported through `server` once and checks that it serves upto on the
- * seller's network. A failure is retried on the next call, so the metered resources come online once the
+ * seller's network. A failure is retried later, so the metered resources come online once the
  * facilitator does.
  */
 export function uptoReadiness(
   server: x402ResourceServer,
   network: StellarNetwork = NETWORK,
+  now?: () => number,
 ): () => Promise<void> {
-  let ready: Promise<void> | undefined;
-  return () => {
-    ready ??= server
-      .initialize()
-      .then(() => {
-        if (server.getSupportedKind(2, network, "upto") === undefined) {
-          throw new Error(`the facilitator does not serve upto on ${network}`);
-        }
-      })
-      .catch((error: unknown) => {
-        ready = undefined;
-        throw error;
-      });
-    return ready;
-  };
+  return onceReady(async () => {
+    await server.initialize();
+    if (server.getSupportedKind(2, network, "upto") === undefined) {
+      throw new Error(`the facilitator does not serve upto on ${network}`);
+    }
+  }, now);
 }
 
 /** `GET /history`: daily weather history, charged per day returned. */

@@ -2,7 +2,8 @@
  * Limits on the payments the seller asks its facilitator about. A payment that has the right shape,
  * which anyone can copy from a 402, makes the seller call the facilitator, and the facilitator limits
  * the seller like any other caller, by its address. So the seller bounds those calls itself: per
- * client, and for all clients together at well under the facilitator's limit for one address.
+ * client, per network of clients, and for all clients together at well under the facilitator's limit for
+ * one address.
  * Anonymous traffic then cannot use up the facilitator budget that the seller's buyers, and services
  * sharing its address, depend on.
  *
@@ -13,7 +14,9 @@
  * the facilitator answers with when it limits a caller, and HTTP requests also get `Retry-After`.
  *
  * In-memory token buckets for one process; a restart refills them. A client is its address as Express
- * resolves it (`trust proxy`): an IPv4 address, or the /56 network of an IPv6 address.
+ * resolves it (`trust proxy`): an IPv4 address, or the /56 network of an IPv6 address. A network of
+ * clients is an IPv4 /24 or an IPv6 /48, and takes at most a quarter of the shared limit, so whoever
+ * holds a few neighbouring addresses cannot use up what every other buyer needs.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isIPv4, isIPv6 } from "node:net";
@@ -32,7 +35,10 @@ export interface PaidLimits {
  * valid, a settlement, so 120 a minute stay well under Rail402's default of 600 requests a minute for
  * one address.
  */
-export const DEFAULT_PAID_LIMITS: PaidLimits = Object.freeze({ perClient: 60, global: 120 });
+export const DEFAULT_PAID_LIMITS: PaidLimits = Object.freeze({ perClient: 20, global: 120 });
+
+/** The part of the shared limit one network of clients can take, but never less than one client's own. */
+const NETWORK_SHARE = 1 / 4;
 
 /** Clients held in memory; past this, the least recently seen one is forgotten. */
 export const MAX_CLIENTS = 10_000;
@@ -113,6 +119,7 @@ class Buckets {
 export class PaidRequestLimits {
   private readonly scope = new AsyncLocalStorage<RequestScope>();
   private readonly clientBuckets: Buckets;
+  private readonly networks: Buckets;
   private readonly all: Buckets;
 
   constructor(limits: PaidLimits, now: Clock = Date.now) {
@@ -121,6 +128,8 @@ export class PaidRequestLimits {
         throw new RangeError(`${name} must be a positive integer`);
     }
     this.clientBuckets = new Buckets(limits.perClient, MAX_CLIENTS, now);
+    const perNetwork = Math.max(limits.perClient, Math.floor(limits.global * NETWORK_SHARE));
+    this.networks = new Buckets(perNetwork, MAX_CLIENTS, now);
     this.all = new Buckets(limits.global, 1, now);
   }
 
@@ -130,14 +139,17 @@ export class PaidRequestLimits {
   }
 
   /**
-   * Takes one payment from the client at `address` out of its own limit and the shared one. Returns 0
+   * Takes one payment from the client at `address` out of its own limit, its network's and the shared
+   * one. Returns 0
    * when it may go ahead, otherwise the seconds until it could.
    */
   admit(address: string): number {
     const client = clientKey(address);
-    const wait = Math.max(this.clientBuckets.wait(client), this.all.wait(ALL));
+    const network = networkKey(client);
+    const wait = Math.max(this.clientBuckets.wait(client), this.networks.wait(network), this.all.wait(ALL));
     if (wait > 0) return wait;
     this.clientBuckets.take(client);
+    this.networks.take(network);
     this.all.take(ALL);
     return 0;
   }
@@ -181,6 +193,12 @@ function clientKey(address: string): string {
   const nat64 = g0 === 0x64 && g1 === 0xff9b && zeros(2, 6);
   if (mapped || nat64) return [g6 >> 8, g6 & 0xff, g7 >> 8, g7 & 0xff].join(".");
   return `${[g0, g1, g2, g3 & 0xff00].map((group) => group.toString(16)).join(":")}::/56`;
+}
+
+/** The network a client's key belongs to: the /24 of an IPv4 address, or the /48 of an IPv6 network. */
+function networkKey(client: string): string {
+  if (client.includes(":")) return `${client.split(":").slice(0, 3).join(":")}::/48`;
+  return client.includes(".") ? `${client.split(".").slice(0, 3).join(".")}.0/24` : client;
 }
 
 /** The eight 16-bit groups of an IPv6 address. */

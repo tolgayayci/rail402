@@ -17,6 +17,8 @@ import {
   type HttpRouteDeclaration,
 } from "@rail402.dev/sdk/seller";
 
+import { paymentLimits, type PaymentLimits } from "./limits.ts";
+
 export type Network = "stellar:testnet" | "stellar:pubnet";
 
 export interface SellerOptions {
@@ -28,6 +30,8 @@ export interface SellerOptions {
   readonly facilitatorUrl?: string;
   /** The price of one call in USDC, e.g. "0.001". */
   readonly price: string;
+  /** Payments the seller asks the facilitator about per minute (20 per client, 120 together). */
+  readonly limits?: PaymentLimits;
   /** Reverse proxies in front (Express `trust proxy`), so 402s name the public https URL. */
   readonly trustProxy?: number;
 }
@@ -67,13 +71,16 @@ export function createApp(options: SellerOptions): Express {
     options.facilitator ??
       new HTTPFacilitatorClient({ url: options.facilitatorUrl ?? "https://testnet.rail402.dev" }),
   );
+  const limits = paymentLimits(options.limits ?? { perClient: 20, global: 120 });
   const resourceServer = new x402ResourceServer(facilitator)
     .register(options.network, new ExactStellarScheme())
-    .registerExtension(bazaarResourceServerExtension);
+    .registerExtension(bazaarResourceServerExtension)
+    .onBeforeVerify(limits.beforeVerify);
   const route = quoteRoute(options);
 
   const app = express();
   app.set("trust proxy", options.trustProxy ?? 0);
+  app.use(limits.track);
   app.use(paymentMiddleware({ [route.key]: route.config }, resourceServer));
   app.get("/quote", (req, res) => {
     const topic =

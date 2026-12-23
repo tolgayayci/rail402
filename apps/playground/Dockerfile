@@ -15,6 +15,8 @@ RUN pnpm --filter @rail402.dev/playground run build
 # A self-contained copy of the server and the page with production dependencies only.
 RUN pnpm --filter @rail402.dev/playground deploy --prod --legacy /out \
   && test -f /out/web/dist/index.html
+# The deploy resolves again: every package it installed must be the one the lockfile holds.
+RUN node tools/license-gate/src/deployed-lockfile.ts pnpm-lock.yaml /out
 
 FROM ${NODE_IMAGE} AS runtime
 ARG RAIL402_COMMIT=""
