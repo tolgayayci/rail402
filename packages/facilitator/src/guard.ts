@@ -3,7 +3,7 @@ import type { AdmissionContext, SponsorGuard } from "./engine.ts";
 import type { ClaimLimit, SettlementLedger } from "./ledger.ts";
 
 /** The limit that refused a settlement, as counted in metrics. */
-export type SponsorRefusal = "reserve" | "budget" | "caller_budget" | "balance_unknown";
+export type SponsorRefusal = "reserve" | "budget" | "caller_budget" | "shared_budget" | "balance_unknown";
 
 export interface SponsorBudgetOptions {
   readonly network: string;
@@ -89,6 +89,10 @@ export class SponsorBudget implements SponsorGuard {
         ? this.options.keylessSpendPerHourStroops
         : who.sponsorBudgetStroopsPerHour;
     if (caller !== undefined) limits.push({ scope: "caller", capStroops: caller, since });
+    if (who?.sharedBudget !== undefined) {
+      const { callers, stroopsPerHour } = who.sharedBudget;
+      limits.push({ scope: "group", group: callers, capStroops: stroopsPerHour, since });
+    }
     return limits;
   }
 
@@ -96,6 +100,10 @@ export class SponsorBudget implements SponsorGuard {
     if (limit.scope === "caller") {
       this.refused("caller_budget");
       return `This caller's hourly fee budget for ${this.options.network} is spent; retry later.`;
+    }
+    if (limit.scope === "group") {
+      this.refused("shared_budget");
+      return `The hourly fee budget shared by this kind of access key on ${this.options.network} is spent; retry later.`;
     }
     this.refused("budget");
     return `The hourly fee budget for ${this.options.network} is exhausted; retry later.`;

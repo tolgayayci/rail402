@@ -10,9 +10,11 @@ import {
   emptyStateCounts,
   sameRequest,
   addUsd,
+  inScope,
   type CallerUsage,
   type Claim,
   type ClaimDetails,
+  type ClaimLimit,
   type FinalState,
   type Finished,
   type FinishDetails,
@@ -38,6 +40,8 @@ export class MemorySettlementLedger implements SettlementLedger {
   private readonly reserved = new Map<string, bigint>();
   /** Settlements whose success one more request may receive, by record id. */
   private readonly owed = new Set<string>();
+  /** Settlements whose included failure the payer caused, by record id. */
+  private readonly payerFailures = new Set<string>();
   private readonly spend: { network: string; kind: string; fee: bigint; at: number }[] = [];
   private readonly spendById = new Map<string, { fee: bigint }>();
 
@@ -65,38 +69,26 @@ export class MemorySettlementLedger implements SettlementLedger {
       if (!stale) return Promise.resolve({ kind: "existing", record: existing });
       // The request that takes a stale claim over is the one that settles it: its attempt id, or none,
       // is what repeats echo, never that of the request that gave up.
-      const { attempt: _abandoned, ...held } = existing;
-      const taken: SettlementRecord = {
-        ...held,
-        ...(details.attempt === undefined ? {} : { attempt: details.attempt }),
-        owner,
-        claimExpiresAt: now + ttlMs,
-        updatedAt: now,
-      };
-      this.records.set(taken.id, taken);
-      return Promise.resolve({ kind: "claimed", record: taken });
+      // It is a new claim in every other respect too: it meets the limits, for the caller that settles.
     }
 
     // Checked and recorded in one synchronous step: no other claim can interleave.
     const caller = details.caller ?? PUBLIC_CALLER;
     const reserve = details.reserveFeeStroops ?? 0n;
     for (const limit of details.limits ?? []) {
-      const committed = this.committed(
-        key.network,
-        limit.since,
-        limit.scope === "caller" ? caller : undefined,
-      );
+      const committed = this.committed(key.network, limit.since, limit, caller, existing?.id);
       if (committed + reserve > limit.capStroops) return Promise.reject(new ClaimRefusedError(limit));
     }
 
     const record: SettlementRecord = {
-      id: randomUUID(),
+      id: existing?.id ?? randomUUID(),
       key,
       caller,
       ...(details.serviceFeeUsd === undefined ? {} : { serviceFeeUsd: details.serviceFeeUsd }),
       scheme: details.scheme ?? DEFAULT_SCHEME,
       ...(details.amount === undefined ? {} : { amount: details.amount }),
       ...(details.attempt === undefined ? {} : { attempt: details.attempt }),
+      ...(details.resourceHash === undefined ? {} : { resourceHash: details.resourceHash }),
       payloadHash: fingerprint.payloadHash,
       requestHash: fingerprint.requestHash,
       state: "claimed",
@@ -108,6 +100,7 @@ export class MemorySettlementLedger implements SettlementLedger {
     this.records.set(record.id, record);
     this.byKey.set(keyString, record.id);
     if (reserve > 0n) this.reserved.set(record.id, reserve);
+    else this.reserved.delete(record.id);
     return Promise.resolve({ kind: "claimed", record });
   }
 
@@ -139,6 +132,11 @@ export class MemorySettlementLedger implements SettlementLedger {
     if (record?.state !== "submitted" || record.channelReleased === true) return Promise.resolve(false);
     this.records.set(id, { ...record, channelReleased: true });
     return Promise.resolve(true);
+  }
+
+  recordPayerFailure(id: string): Promise<void> {
+    this.payerFailures.add(id);
+    return Promise.resolve();
   }
 
   oweSuccess(id: string): Promise<void> {
@@ -193,6 +191,7 @@ export class MemorySettlementLedger implements SettlementLedger {
       updatedAt: this.now(),
     };
     this.records.set(id, finished);
+    if (details.payerFailed === true) this.payerFailures.add(id);
     return Promise.resolve({ record: finished, transitioned: true });
   }
 
@@ -224,7 +223,9 @@ export class MemorySettlementLedger implements SettlementLedger {
   }
 
   committedFeesSince(network: string, since: Date, caller?: string): Promise<bigint> {
-    return Promise.resolve(this.committed(network, since, caller));
+    return Promise.resolve(
+      this.committed(network, since, { scope: caller === undefined ? "network" : "caller" }, caller),
+    );
   }
 
   usageSince(caller: string | undefined, since: Date, until = new Date(8.64e15)): Promise<CallerUsage[]> {
@@ -269,13 +270,7 @@ export class MemorySettlementLedger implements SettlementLedger {
     let count = 0;
     for (const record of this.records.values()) {
       if (record.key.network !== network || record.key.payer !== payer) continue;
-      if (
-        record.state === "failed" &&
-        record.feeChargedStroops !== undefined &&
-        BigInt(record.feeChargedStroops) > 0n &&
-        record.updatedAt >= since.getTime()
-      )
-        count++;
+      if (this.payerFailures.has(record.id) && record.updatedAt >= since.getTime()) count++;
     }
     return Promise.resolve(count);
   }
@@ -298,7 +293,7 @@ export class MemorySettlementLedger implements SettlementLedger {
     for (const limit of limits) {
       const committed =
         limit.scope === "network"
-          ? this.committed(network, limit.since, undefined)
+          ? this.committed(network, limit.since, { scope: "network" })
           : this.spent(network, limit.since, kind);
       if (committed + maxFeeStroops > limit.capStroops) {
         return Promise.reject(new SpendRefusedError(limit, committed));
@@ -330,11 +325,19 @@ export class MemorySettlementLedger implements SettlementLedger {
     return total;
   }
 
-  private committed(network: string, since: Date, caller?: string): bigint {
-    let total = caller === undefined ? this.spent(network, since) : 0n;
+  /** Fees committed in one limit's scope, without the settlement `except` when given. */
+  private committed(
+    network: string,
+    since: Date,
+    limit: Pick<ClaimLimit, "scope" | "group">,
+    caller: string = PUBLIC_CALLER,
+    except?: string,
+  ): bigint {
+    let total = limit.scope === "network" ? this.spent(network, since) : 0n;
     for (const record of this.records.values()) {
+      if (record.id === except) continue;
       if (record.key.network !== network || record.createdAt < since.getTime()) continue;
-      if (caller !== undefined && (record.caller ?? PUBLIC_CALLER) !== caller) continue;
+      if (!inScope(limit, record.caller ?? PUBLIC_CALLER, caller)) continue;
       const fee = committedFeeOf(record, this.reserved.get(record.id));
       if (fee !== undefined) total += fee;
     }

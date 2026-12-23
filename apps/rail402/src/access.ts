@@ -255,7 +255,7 @@ function refusedWith<E extends object>(error: E, facts: FileFacts): E {
 export function readAccessKeyFile(
   path: string,
   source = "API_KEYS_FILE",
-): { text: string; mtimeMs: number; size: number; ino: number } {
+): { text: string; facts: FileFacts } {
   if (!isAbsolute(path))
     throw new ConfigError(`${source} must be an absolute path`, "config_access_keys_invalid");
   let descriptor: number;
@@ -288,9 +288,7 @@ export function readAccessKeyFile(
     const length = readSync(descriptor, buffer, 0, stat.size, 0);
     return {
       text: buffer.subarray(0, length).toString("utf8"),
-      mtimeMs: stat.mtimeMs,
-      size: stat.size,
-      ino: stat.ino,
+      facts: factsOf(stat),
     };
   } finally {
     closeSync(descriptor);
@@ -343,6 +341,8 @@ export interface AccessKeysOptions {
   /** The variable that named `path`, for error messages; `API_KEYS_FILE` by default. */
   readonly source?: string;
   readonly rules: AccessKeyRules;
+  /** The file's `issuedKeys` switch as the configuration read it, in force until the file is read again. */
+  readonly issuedKeys?: IssuedKeysMode;
   /** Keys that do not come from the file (`API_KEY_SHA256`). */
   readonly legacy?: readonly AccessKeyRecord[];
   readonly now?: () => number;
@@ -361,7 +361,7 @@ export class AccessKeys {
   private fileRecords: readonly AccessKeyRecord[];
   /** Keys issued through sign-in: replaced by `setIssued`. */
   private issued: readonly AccessKeyRecord[] = [];
-  private issuedMode: IssuedKeysMode = "on";
+  private issuedMode: IssuedKeysMode;
   private records: readonly AccessKeyRecord[];
   private byId: ReadonlyMap<string, AccessKeyRecord>;
   private readonly options: AccessKeysOptions;
@@ -379,6 +379,9 @@ export class AccessKeys {
     this.options = options;
     this.now = options.now ?? Date.now;
     this.fileRecords = [...(options.legacy ?? []), ...initial];
+    // Until the file is read, what it last said is unknown unless the configuration carries it: issued
+    // keys then wait, so a switched-off one is never accepted.
+    this.issuedMode = options.issuedKeys ?? (options.path === undefined ? "on" : "off");
     this.records = this.fileRecords;
     this.byId = indexById(this.records);
     if (options.path !== undefined) {
@@ -470,14 +473,12 @@ export class AccessKeys {
     try {
       parsed = parseAccessKeyFile(file.text, this.options.rules, source);
     } catch (error) {
-      throw error instanceof Object
-        ? refusedWith(error, { mtimeMs: file.mtimeMs, size: file.size, ino: file.ino })
-        : error;
+      throw error instanceof Object ? refusedWith(error, file.facts) : error;
     }
     this.fileRecords = [...(this.options.legacy ?? []), ...parsed.records];
     this.issuedMode = parsed.issuedKeys;
     this.combine();
-    this.seen = { mtimeMs: file.mtimeMs, size: file.size, ino: file.ino };
+    this.seen = file.facts;
     this.fileSha256 = createHash("sha256").update(file.text).digest("hex");
     this.lastReloadAt = new Date(this.now());
     this.reloadError = undefined;
@@ -615,19 +616,30 @@ export function presentedKey(
   return { kind: "key", key: keys[0] ?? "" };
 }
 
-/** What reloading compares to tell that the key file changed. */
+/**
+ * What reloading compares to tell that the key file changed. Its permissions count too: a file refused
+ * for them is read again once they are put right.
+ */
 interface FileFacts {
   readonly mtimeMs: number;
+  readonly ctimeMs: number;
+  readonly mode: number;
   readonly size: number;
   readonly ino: number;
 }
 
-function factsOf(stat: { mtimeMs: number; size: number; ino: number }): FileFacts {
-  return { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino };
+function factsOf(stat: FileFacts): FileFacts {
+  return { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, mode: stat.mode, size: stat.size, ino: stat.ino };
 }
 
 function sameFacts(a: FileFacts, b: FileFacts): boolean {
-  return a.mtimeMs === b.mtimeMs && a.size === b.size && a.ino === b.ino;
+  return (
+    a.mtimeMs === b.mtimeMs &&
+    a.ctimeMs === b.ctimeMs &&
+    a.mode === b.mode &&
+    a.size === b.size &&
+    a.ino === b.ino
+  );
 }
 
 function indexById(records: readonly AccessKeyRecord[]): ReadonlyMap<string, AccessKeyRecord> {

@@ -36,7 +36,7 @@ export interface CatalogBudget {
    */
   readonly maxPublishedListings: number;
   /**
-   * Listings an origin confirmed that one payTo may have published at once on this network, so no
+   * Listings an origin confirmed that one payTo may have published at one origin on this network, so no
    * seller, or one party behind many listings, holds more than a share of `maxPublishedListings`. A
    * new listing past it is refused (`bazaar_catalog_full`) and a pending one is not published
    * (`catalog_full`), as when the network is full; 0 sets no share.

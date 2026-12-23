@@ -35,6 +35,8 @@ function compile(schema: unknown): ValidateFunction {
   // A fresh instance per schema: no schema can register ids that affect another seller's schema.
   const ajv = new Ajv2020({ strict: false, allErrors: false, validateFormats: false, addUsedSchema: false });
   const validate = ajv.compile(schema as Record<string, unknown>);
+  // An asynchronous validator answers a promise, which would pass for valid and reject outside any handler.
+  if ((validate as { $async?: unknown }).$async !== undefined) throw new Error("`$async` is not supported");
   if (cache.size >= CACHE_LIMIT) {
     const oldest = cache.keys().next().value;
     if (oldest !== undefined) cache.delete(oldest);
@@ -54,7 +56,7 @@ parentPort?.on("message", (task: SchemaTask) => {
       parentPort?.postMessage(result);
       return;
     }
-    if (validate(task.info)) {
+    if ((validate(task.info) as unknown) === true) {
       result = { id: task.id, ok: true };
     } else {
       const [first] = validate.errors ?? [];

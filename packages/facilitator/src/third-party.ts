@@ -103,6 +103,11 @@ export type ThirdPartyResult =
 
 /** Transactions requested per `getTransactions` page while scanning one ledger. */
 const PAGE_LIMIT = 200;
+/**
+ * How far the clock that recorded the request may run ahead of the ledgers' close times. A nonce read
+ * unused by the settlement's own simulation was not consumed before it, so the margin admits nothing.
+ */
+const CLOCK_SKEW_SECONDS = 60;
 /** Pages scanned at most; a ledger never holds more transactions than this covers. */
 const MAX_PAGES = 25;
 
@@ -222,7 +227,7 @@ export async function findThirdPartySettlement(
     for (const transaction of response.transactions) {
       if (transaction.ledger > consumedIn) return { found: false, miss: "no_matching_transaction" };
       if (transaction.ledger < consumedIn) continue;
-      if (closeSeconds(transaction.createdAt) < requestedAt) {
+      if (closeSeconds(transaction.createdAt) < requestedAt - CLOCK_SKEW_SECONDS) {
         return { found: false, miss: "consumed_before_request" };
       }
       if (transaction.status !== rpc.Api.GetTransactionStatus.SUCCESS) continue;

@@ -135,9 +135,10 @@ export async function checkConnectionBudget<DB>(
 /** The connection string migrations use, from the environment as the service reads it. */
 export function migrationUrl(env: Readonly<Record<string, string | undefined>>): string {
   const pubnet = (env["NETWORKS"] ?? "").split(",").some((value) => value.trim() === PUBNET);
+  const options = { notWorldReadable: pubnet };
   const url =
-    resolveSecret(env, { name: "DATABASE_MIGRATION_URL", fileOnly: pubnet }) ??
-    resolveSecret(env, { name: "DATABASE_URL", fileOnly: pubnet });
+    resolveSecret(env, { name: "DATABASE_MIGRATION_URL", fileOnly: pubnet, options }) ??
+    resolveSecret(env, { name: "DATABASE_URL", fileOnly: pubnet, options });
   if (url === undefined) {
     throw new ConfigError("set DATABASE_MIGRATION_URL or DATABASE_URL (or their _FILE forms)");
   }

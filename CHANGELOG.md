@@ -17,6 +17,67 @@
   share a `PaymentLocks`. The demo seller uses it.
 - `SettlementLedger` gains the optional `oweSuccess` and `takeOwedSuccess`; a ledger without them refuses every
   repeat of a settled payment. Migration `0038` adds the column they use.
+- **The facilitator shares its channels.** One caller can hold at most three quarters of a network's payment channels
+  (all of them on a network with fewer than four), so a burst from one place leaves room for the others. A
+  channel lease has an id, so only its holder gives the channel back, and a request that takes over an abandoned
+  settlement meets the limits like a new one. The failed-settlement cooldown counts only failures the payer
+  caused, as soon as they are seen. Migrations `0039` and `0040`.
+- **Keys from GitHub sign-up:** `GET /keys/new` starts at once only when opened from the address bar or a page of
+  the same site; a link on another site shows a confirmation page first. All keys issued this way share a
+  sponsor budget, `KEY_SIGNUP_TOTAL_SPONSOR_BUDGET_XLM_PER_HOUR` (by default half of the network's, and always
+  below it). The hourly cap counts new keys only, and a replacement never waits for it.
+- On pubnet, the files behind `PUBNET_RPC_URLS`, `OTLP_METRICS_TOKEN` and the migration URL must not be readable
+  by others, like the other secrets. Run `check-config` before an upgrade.
+- A listing removed from the catalog does not come back through a transaction it was listed by before. Counts-only networks
+  give usage times by the day.
+- **Bazaar: one listing's trouble stays its own.** Token facts are read per payment option, so a token that cannot
+  be read no longer holds back the others. A published listing's share per `payTo` counts per origin, so
+  someone else's host that names your `payTo` does not use up your room. When several payers claim the
+  same listing, the paths each of them paid are asked too. A check over a host's request budget waits
+  instead of failing, and one run of checks ends after 20 seconds (migration `0041`).
+- **Bazaar: less to learn from a listing.** While usage is private, dates name only the day. A listing no origin
+  confirmed shows of an option's `extra` only the fields a payment needs.
+- **Outbound requests:** host names are looked up by a resolver with its own time limit and a cap on lookups at
+  once, so slow name servers cannot stall other requests. The answer is limited to 32 addresses, each checked.
+- **Demo seller:** `PAID_PER_MINUTE` defaults to 20 per client and 120 in total, and one network's addresses
+  share a quarter of it at most. Paths with an encoded slash are refused, and `/mcp` answers 415 to a body that
+  is not JSON. The seller example limits unpaid and paid calls the same way.
+- **Images:** each build checks that the packages it deploys are the ones in the lockfile.
+- **Playground: money words come from the chain.** The amount paid counts only the transfer of the token you signed
+  for, from you to the seller. A settlement the seller reports as failed is shown as its word unless it asked
+  for more than you signed for. A token that calls itself USDC is shown with its contract. A Bazaar payment
+  is capped at the price on the button, and the warning about a URL from a link stays while that URL is there.
+- **Playground: server limits.** Readiness no longer shares the visitors' budget, `/metrics` is rendered at most every
+  two seconds, one network cannot hold every slot of a destination, and a client that does not read its
+  answer is disconnected. The relay forwards bodies in UTF-8 only.
+- `inspectTransaction` and the CLI's `tx` say an `upto` payer authorized its terms only when the chain proves it.
+- **Explorer: names, totals and badges come from what was verified.** An account is named only after a listing
+  whose domain names that account; any other listing keeps its own trust badge, in the search too. Rankings and
+  an account's headline tiles count payments a registered facilitator settled between two accounts, and show the
+  rest apart. A token is shown as plain "USDC" only when it is the network's USDC. A registered fee payer's page
+  always shows the fees it paid.
+- **Explorer: steady under load.** Totals grow by each new ledger's payments instead of being recomputed from an account's
+  whole history (migration `0007`). A client may hold a quarter of the requests served at once, a client
+  that does not read its answer is disconnected, and a page of ledgers that is too large is asked for in smaller
+  parts. The Bazaar's pages may be up to 4 MiB, and the Bazaar page says when there are more listings than it reads.
+- Explorer secrets are read only from files others cannot read, and neither group nor others can write. The writer
+  role's connection limit is 30 in `sql/roles.sql`; raise it on an existing database.
+- The report names the 200 most used token contracts and counts the others in `assetsOmitted`; its audit command
+  checks the ledgers against Horizon.
+- **Release gate:** `deploy/check-deployable.ts` runs from the release that is deployed now, whose signer list
+  counts, or takes a pinned list with `--signers`; it no longer trusts the list of the release it judges. The CI workflow
+  itself must have run and passed for the commit.
+- **Restores keep revoked keys dead.** `restore-dump.sh` keeps the issued access keys as the replaced database has them, or
+  expires them on a new server, and records the restore in the schema the dump names.
+- **Offline key tool:** `stellar-keys.ts --sign-xdr` takes `--cold` and signs only the signer setup for that key. The
+  leak response's freeze may pay up to 1 XLM (`--fee`), so other bids cannot crowd it out.
+- **Operations examples:** the proxy example takes a replica out of rotation only for a failing `/ready`, no longer for
+  requests that failed, which any client could cause. `roles.sql` reads the passwords from the environment. A
+  caller over its own sponsor limit opens a ticket (`Rail402SponsorPartyLimited`) instead of a page, and the alert for a refused
+  key file stays until a valid one is loaded (`rail402_access_keys_reload_failed`).
+- **Contract scripts** take an RPC URL with a key from a file (`--rpc-url-file`), and no secret on a command line.
+- `pnpm pack:check` and the live agent run install and run registry packages in a sandbox that can write to one
+  directory only. On pubnet the agent run needs it; the setting that let it start without one is gone.
 
 ## 0.5.13 — 2026-12-20
 

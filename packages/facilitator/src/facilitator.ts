@@ -82,6 +82,12 @@ export interface UptoSetup {
    * one (a local network, or pubnet until it has one) needs it set.
    */
   readonly contract?: string;
+  /**
+   * The largest `maxTimeoutSeconds` this network ever accepted, kept by a durable store: after a restore
+   * `upto` stays held at least as long as an authorization accepted under it can live, even when the
+   * policy's maximum was lowered since. Defaults to the policy's.
+   */
+  readonly longestTimeoutSeconds?: number;
   /** Hex sha256 of the contract's WASM. Defaults to the canonical one when the contract is canonical. */
   readonly contractWasmHash?: string;
   /**
@@ -184,6 +190,9 @@ export function createStellarFacilitator(options: FacilitatorOptions): StellarFa
           upto: runtime.upto.policy,
           engine: runtime.engine,
           ...(setup.upto?.authorityReady === undefined ? {} : { authorityReady: setup.upto.authorityReady }),
+          ...(setup.upto?.longestTimeoutSeconds === undefined
+            ? {}
+            : { longestTimeoutSeconds: setup.upto.longestTimeoutSeconds }),
           ...(setup.upto?.previousAuthority === undefined
             ? {}
             : {

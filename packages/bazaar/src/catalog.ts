@@ -39,6 +39,7 @@ import {
 import type {
   Candidate,
   CheckCandidate,
+  DomainClaim,
   Listing,
   ListingContent,
   ListingFacts,
@@ -170,6 +171,26 @@ interface Asked {
   readonly candidate?: CheckCandidate;
 }
 
+/** An answer at the path a claimant of the listing paid. */
+interface Claimed {
+  readonly owner: string;
+  readonly asked: Asked;
+}
+
+/** The claimants of a check with the path each paid; each run starts further on. */
+function claimPaths(check: OriginCheck): { readonly owner: string; readonly url: string }[] {
+  const paths = (check.proposedOwners ?? []).flatMap((owner) => {
+    const url = check.claimUrls?.[owner];
+    return url === undefined ? [] : [{ owner, url }];
+  });
+  // A run may not reach them all: each starts further on, so no claim keeps another from being asked.
+  const start = paths.length === 0 ? 0 : (check.attempts * CLAIM_PATHS_PER_RUN) % paths.length;
+  return [...paths.slice(start), ...paths.slice(0, start)].slice(0, CLAIM_PATHS_PER_RUN);
+}
+
+/** Claimants' paths one run asks at most. */
+const CLAIM_PATHS_PER_RUN = 8;
+
 /** What one question to an origin got: for an MCP tool, the answer to its listed call. */
 interface Answer {
   readonly response: OriginResponse;
@@ -292,6 +313,14 @@ export interface TokenDirectory {
 
 /** How long a listing's Stellar facts are trusted before they are read again. */
 const FACTS_MAX_AGE_MS = 6 * 3_600_000;
+/** How long a listing whose facts could not be read waits before they are read again. */
+const FACTS_RETRY_MS = 600_000;
+/** How long one run of an origin check may go on asking; what it did not ask waits for the next run. */
+const ORIGIN_RUN_MS = 20_000;
+/** Longest value of a route template's example taken from a path a payer paid. */
+const MAX_EXAMPLE_LENGTH = 128;
+/** Runs of a check that wait for a failing path before claimants' own paths are weighed. */
+const CLAIM_PATH_ATTEMPTS = 2;
 /** Days a listing never published stays withdrawn before `prune` deletes it. */
 const ABANDONED_LISTING_DAYS = 7;
 
@@ -319,6 +348,8 @@ export class Catalog {
   private readonly hostBudget = new Map<string, { since: number; count: number }>();
   private readonly originLanes = new Set<string>();
   private readonly enrichLanes = new Set<string>();
+  /** When listings whose facts could not be read are tried again, by listing id. */
+  private readonly factsRetryAt = new Map<string, number>();
   private readonly originCheckConcurrency: number;
   private readonly fetchOrigin: (url: string, method: string) => Promise<OriginResponse>;
   private readonly probeTool: (url: string, tool: McpToolProbe) => Promise<OriginResponse>;
@@ -576,7 +607,7 @@ export class Catalog {
       if ((await tx.countPublished(network, !verifiable)) >= limits.maxPublishedListings) {
         return catalogFull(network);
       }
-      if (verifiable && (await this.ownerFull(tx, network, candidate.owner))) {
+      if (verifiable && (await this.ownerFull(tx, network, candidate.owner, candidate.identity.resource))) {
         return ownerFull(network);
       }
       // A route template's example is the path that was paid, never the pathParams the payer echoed.
@@ -616,6 +647,8 @@ export class Catalog {
         candidate.concreteUrl,
         undefined,
         settledOption(candidate, settled),
+        undefined,
+        candidate.payer,
       );
       return {
         status: "processing",
@@ -627,6 +660,13 @@ export class Catalog {
       };
     }
 
+    // Asked for before anything is recorded: a claim that finds no room now is retried with its settlement.
+    const claims =
+      earlier === undefined && existing.owner !== candidate.owner && this.verifiable(candidate)
+        ? await tx.requestOriginCheck(existing.id, "owner_conflict", candidate.concreteUrl, candidate.owner)
+        : true;
+    if (!claims) throw new Error("the listing's origin check holds as many ownership claims as it can");
+
     const observed = await tx.observe(existing.id, observation);
     if (observed === "elsewhere") return rejected("bazaar_settlement_reused");
     if (observed === "seen") {
@@ -634,9 +674,6 @@ export class Catalog {
     }
 
     if (existing.owner !== candidate.owner) {
-      if (this.verifiable(candidate)) {
-        await tx.requestOriginCheck(existing.id, "owner_conflict", candidate.concreteUrl, candidate.owner);
-      }
       return rejected(
         "bazaar_owner_conflict",
         this.verifiable(candidate)
@@ -701,6 +738,7 @@ export class Catalog {
         undefined,
         settledOption(candidate, settled),
         proposedCall(candidate),
+        candidate.payer,
       );
       return {
         status: "processing",
@@ -763,16 +801,21 @@ export class Catalog {
     this.enrichLanes.add(network);
     try {
       const now = this.now();
-      const listings = await this.store.staleFacts(limit, before, network);
+      // A listing whose facts could not be read waits before it is tried again, so it never holds a
+      // place that other listings need.
+      for (const [id, at] of this.factsRetryAt) if (at <= now.getTime()) this.factsRetryAt.delete(id);
+      const stale = await this.store.staleFacts(limit + this.factsRetryAt.size, before, network);
+      const listings = stale.filter((listing) => !this.factsRetryAt.has(listing.id)).slice(0, limit);
       const domains = new Map<string, Promise<StellarTomlResult>>();
       let refreshed = 0;
       for (const listing of listings) {
         try {
-          const facts = await this.factsOf(listing, domains, now);
+          const { facts, bound, complete } = await this.factsOf(listing, domains, now);
           await this.store.transaction(listing.id, async (tx) => {
             const current = await tx.get(listing.id);
             if (current === undefined || current.state !== "published") return;
-            const bound = facts.domain?.claimsOwner === true && facts.domain.homeDomainMatches;
+            // Read for another owner or other options: the next round reads them again.
+            if (current.owner !== listing.owner || current.contentHash !== listing.contentHash) return;
             const trust =
               current.trust === "settled" ? "settled" : bound ? "domain_verified" : "origin_verified";
             if (trust === current.trust) {
@@ -788,10 +831,16 @@ export class Catalog {
             };
             await tx.update(next, versionOf(next, "domain_verification", now));
           });
+          if (!complete) {
+            this.factsRetryAt.set(listing.id, now.getTime() + FACTS_RETRY_MS);
+            this.observe("enrich", "processing", "facts_unavailable");
+            continue;
+          }
           refreshed++;
           this.observe("enrich", "success", "facts_refreshed");
         } catch {
-          // A listing whose facts cannot be read now keeps its old facts and is tried again next round.
+          // A listing whose facts cannot be read now keeps its old facts and is tried again later.
+          this.factsRetryAt.set(listing.id, now.getTime() + FACTS_RETRY_MS);
           this.observe("enrich", "processing", "facts_unavailable");
         }
       }
@@ -862,39 +911,57 @@ export class Catalog {
     return deleted;
   }
 
+  /**
+   * What the network and the listing's domain say now. A seller chooses its tokens, so one that cannot
+   * be read never keeps the domain's claim from being read: the token facts then stay as they were
+   * read last, and the listing is due again (`complete` false).
+   */
   private async factsOf(
     listing: Listing,
     domains: Map<string, Promise<StellarTomlResult>>,
     now: Date,
-  ): Promise<ListingFacts> {
+  ): Promise<{
+    readonly facts: ListingFacts | undefined;
+    readonly bound: boolean;
+    readonly complete: boolean;
+  }> {
     const assets = this.assets;
+    let complete = true;
     const options = await Promise.all(
       listing.content.accepts.map(async (option): Promise<OptionFacts> => {
         if (assets === undefined) return {};
-        const [token, receivable] = await Promise.all([
-          assets.describe(option.network, option.asset),
-          assets.receivable(option.network, option.asset, option.payTo),
-        ]);
-        return { ...(token ?? {}), ...(receivable === undefined ? {} : { receivable }) };
+        try {
+          const [token, receivable] = await Promise.all([
+            assets.describe(option.network, option.asset),
+            assets.receivable(option.network, option.asset, option.payTo),
+          ]);
+          return { ...(token ?? {}), ...(receivable === undefined ? {} : { receivable }) };
+        } catch {
+          complete = false;
+          return {};
+        }
       }),
     );
     const url = new URL(listing.content.resource);
-    if (url.protocol !== "https:" && url.protocol !== "http:") return { checkedAt: now, options };
+    const read = (domain?: DomainClaim) => ({
+      facts: complete
+        ? { checkedAt: now, options, ...(domain === undefined ? {} : { domain }) }
+        : listing.facts && { ...listing.facts, ...(domain === undefined ? {} : { domain }) },
+      bound: domain?.claimsOwner === true && domain.homeDomainMatches,
+      complete,
+    });
+    if (url.protocol !== "https:" && url.protocol !== "http:") return read();
     let claim = domains.get(url.host);
     if (claim === undefined) {
       claim = this.stellarToml(url.host);
       domains.set(url.host, claim);
     }
     const toml = await claim;
-    return {
-      checkedAt: now,
-      options,
-      domain: {
-        host: url.host,
-        claimsOwner: toml.ok && toml.accounts.includes(listing.owner),
-        homeDomainMatches: await this.namesHost(listing, url.hostname),
-      },
-    };
+    return read({
+      host: url.host,
+      claimsOwner: toml.ok && toml.accounts.includes(listing.owner),
+      homeDomainMatches: await this.namesHost(listing, url.hostname),
+    });
   }
 
   /** Whether the owner's account sets `hostname` as its home_domain on a network the listing is paid on. */
@@ -975,10 +1042,25 @@ export class Catalog {
     }
   }
 
-  /** Whether `owner` holds as many listings an origin confirmed on `network` as one payTo may. */
-  private async ownerFull(tx: CatalogTransaction, network: string, owner: string): Promise<boolean> {
+  /**
+   * Whether `owner` holds as many listings on `network` that the origin of `resource` confirmed as one
+   * payTo may at one origin. Any server can answer a 402 naming any payTo, so listings at other origins
+   * never use up a seller's share at its own.
+   */
+  private async ownerFull(
+    tx: CatalogTransaction,
+    network: string,
+    owner: string,
+    resource: string,
+  ): Promise<boolean> {
     const share = this.budgetFor(network).maxPublishedListingsPerOwner;
-    return share > 0 && (await tx.countPublishedBy(network, owner)) >= share;
+    return share > 0 && (await tx.countPublishedBy(network, owner, resourceOrigin(resource))) >= share;
+  }
+
+  /** Lets a check whose host's budget is spent wait for it, behind the checks of other hosts. */
+  private async waitForHost(check: OriginCheck): Promise<false> {
+    await this.store.deferOriginCheck(check, HOST_BUDGET_WINDOW_MS, false);
+    return false;
   }
 
   /** The budget `network` catalogs under, resolved once per network. */
@@ -1055,12 +1137,12 @@ export class Catalog {
     const answers = new Set<Answer>();
     let example: Asked | undefined;
     const asked: Asked[] = [];
+    const claims: Claimed[] = [];
     let budgetLeft = true;
     if (listing.state === "published") {
       if (path !== undefined) {
-        // Over its host's budget, a check keeps its claim and runs once the claim lapses.
         const answer = await ask(path);
-        if (answer === undefined) return false;
+        if (answer === undefined) return await this.waitForHost(check);
         answers.add(answer);
         example = {
           url: path,
@@ -1095,12 +1177,36 @@ export class Catalog {
           example = { url: path, response: answer.response, payments };
         }
       }
-      if (!budgetLeft && asked.length === 0) return false;
+      if (!budgetLeft && asked.length === 0 && example === undefined) return await this.waitForHost(check);
+      // Anyone can create a listing at a path its route never answers. While its origin never confirmed
+      // it, and names its owner at none of the paths asked and no claimant at its example, each
+      // claimant's own paid path is asked too, as far as the budget goes.
+      const { network } = listing.identity;
+      const unconfirmed =
+        listing.listedAt === undefined &&
+        !asked.some((answer) => namesOneOf(answer.response, network, [listing.owner])) &&
+        !(
+          example !== undefined &&
+          namesOneOf(example.response, network, [listing.owner, ...(check.proposedOwners ?? [])])
+        );
+      if (budgetLeft && unconfirmed) {
+        for (const claim of claimPaths(check)) {
+          const answer = await ask(claim.url);
+          if (answer === undefined) {
+            budgetLeft = claims.length === 0;
+            break;
+          }
+          claims.push({
+            owner: claim.owner,
+            asked: { url: claim.url, response: answer.response, payments: [] },
+          });
+        }
+      }
     }
     const complete = budgetLeft && [...answers].every((answer) => answer.complete);
     const tried = [...answers].flatMap((answer) => answer.tried);
     const outcome = await this.store.transaction(check.listingId, (tx) =>
-      this.decide(tx, check, { example, asked, complete, tried }),
+      this.decide(tx, check, { example, asked, claims, complete, tried }),
     );
     if (typeof outcome === "object" && "kind" in outcome) {
       if (outcome.spend) await this.retryOrWithdraw(check, outcome.asked);
@@ -1128,13 +1234,15 @@ export class Catalog {
     run: {
       readonly example: Asked | undefined;
       readonly asked: readonly Asked[];
+      /** The answers at claimants' own paths, for a listing its origin never confirmed. */
+      readonly claims: readonly Claimed[];
       /** Whether it asked everything it needed: every candidate not refused, and every proposed call. */
       readonly complete: boolean;
       /** For an MCP tool, the candidates whose proposed call it tried without a 402. */
       readonly tried: readonly CheckCandidate[];
     },
   ): Promise<Undecided | Spent | ListingState | undefined> {
-    const { example, asked, complete, tried } = run;
+    const { example, asked, claims, complete, tried } = run;
     const listing = await tx.get(check.listingId);
     if (listing === undefined) return undefined;
     const progressed = (found: readonly CheckCandidate[]) => found.some((c) => refusalOf(c) !== undefined);
@@ -1232,7 +1340,7 @@ export class Catalog {
       (example !== undefined && transient(example.response));
     // Out of budget before asking everything: it goes on from what it found, or backs off while what
     // it asks fails or it found nothing new.
-    if (!complete) return undecided(failing || !(waits || progressed(found)), found);
+    if (!complete && claims.length === 0) return undecided(failing || !(waits || progressed(found)), found);
     // Else a claimant its example path names, and not its owner.
     if (example !== undefined && !transient(example.response)) {
       const verdict = await this.verdict(listing, check, example, "claimant");
@@ -1241,7 +1349,24 @@ export class Catalog {
         return spent ?? (await tx.get(listing.id))?.state;
       }
     }
-    if (failing) return undecided(true, found);
+    // Then a claimant its own path names. A path that fails for now may still name the owner: it is
+    // asked again first.
+    if (!failing || check.attempts >= CLAIM_PATH_ATTEMPTS) {
+      for (const claim of claims) {
+        if (transient(claim.asked.response)) continue;
+        const verdict = await this.verdict(
+          listing,
+          { ...check, proposedOwners: [claim.owner] },
+          claim.asked,
+          "claimant",
+        );
+        if (verdict.kind === "listed") {
+          const spent = await this.list(tx, listing, verdict, claim.asked.url, true);
+          return spent ?? (await tx.get(listing.id))?.state;
+        }
+      }
+    }
+    if (failing || !complete) return undecided(true, found);
     const reason =
       reasons[0] ??
       checkCandidates(check)
@@ -1304,10 +1429,13 @@ export class Catalog {
       },
       { sandbox: this.sandboxFor(network, "catalog"), allowLoopback: this.allowLoopback },
     );
-    // A busy validator decided nothing: the check is retried on its schedule, never held against the
-    // listing.
-    if (extraction.kind === "rejected" && extraction.busy === true) {
-      throw new Error("the schema validator is busy");
+    // A busy validator, or one that ran out of time, which load alone can cause, decided nothing: the
+    // check is retried on its schedule, never held against the listing.
+    if (
+      extraction.kind === "rejected" &&
+      (extraction.busy === true || extraction.code === "bazaar_schema_timeout")
+    ) {
+      throw new Error("the schema validator did not finish");
     }
     // The answer no longer declares a valid, matching bazaar extension.
     const sameResource =
@@ -1351,14 +1479,18 @@ export class Catalog {
    * of those that names the owner is taken, apart from the listed call's answer, so a payload's
    * arguments can confirm a tool but never fail the check of one that answers its listed call. A
    * published tool whose listed call fails for now is not called with them: it is retried. Each request
-   * counts against the host's budget: undefined when that is spent before the first, and an incomplete
-   * answer when it runs out among the proposed calls.
+   * counts against the host's budget, and is made only while the run has time left (ORIGIN_RUN_MS):
+   * undefined when either is spent before the first, and an incomplete answer when it runs out among the
+   * proposed calls. A tool that cannot be reached is not called again in the same run.
    */
   private originAsker(listing: Listing, check: OriginCheck): (url: string) => Promise<Answer | undefined> {
     const answers = new Map<string, Promise<Answer | undefined>>();
     const { network } = listing.identity;
+    const started = performance.now();
+    const mayAsk = (url: string) =>
+      performance.now() - started < ORIGIN_RUN_MS && this.spendHostBudget(network, url);
     const request = async (url: string): Promise<Answer | undefined> => {
-      if (!this.spendHostBudget(network, url)) return undefined;
+      if (!mayAsk(url)) return undefined;
       if (listing.identity.kind !== "mcp") {
         const response = await this.fetchOrigin(url, listing.content.method ?? "GET");
         return { response, complete: true, tried: [] };
@@ -1371,7 +1503,7 @@ export class Catalog {
       }
       // A published tool whose listed call fails for now is asked again later, as an example path
       // that fails for now is: a call a payer proposed never decides it.
-      if (listing.state === "published" && transient(answer)) {
+      if (answer.kind === "unreachable" || (listing.state === "published" && transient(answer))) {
         return { response: answer, complete: true, tried: [] };
       }
       const calls = new Map<string, CheckCandidate["asked"]>([[canonicalJson(listed), undefined]]);
@@ -1386,10 +1518,10 @@ export class Catalog {
           if (outcome !== undefined) tried.push({ ...candidate, asked: outcome });
           continue;
         }
-        if (!this.spendHostBudget(network, url)) return { response: answer, complete: false, tried };
+        if (!mayAsk(url)) return { response: answer, complete: false, tried };
         const retried = await this.probeTool(url, { toolName, ...proposed });
         // Only a 402 naming the owner is taken: another payTo's, at a payer's arguments, never decides.
-        if (retried.kind === "payment_required" && namesOwner(retried, listing)) {
+        if (namesOneOf(retried, network, [listing.owner])) {
           return { response: answer, proposed: retried, complete: true, tried };
         }
         const outcome: CheckCandidate["asked"] = transient(retried)
@@ -1550,13 +1682,14 @@ export class Catalog {
         );
       }
     }
-    // A listing not yet published takes a place in its network's catalog only while there is room.
+    // A listing not yet published takes a place in its network's catalog only while there is room, and
+    // one not yet its owner's a place in the owner's share.
+    const { network, resource } = listing.identity;
+    const entering = listing.state !== "published";
     if (
-      !unchanged &&
-      listing.state !== "published" &&
-      ((await tx.countPublished(listing.identity.network, false)) >=
-        this.budgetFor(listing.identity.network).maxPublishedListings ||
-        (await this.ownerFull(tx, listing.identity.network, listing.owner)))
+      (entering &&
+        (await tx.countPublished(network, false)) >= this.budgetFor(network).maxPublishedListings) ||
+      ((entering || owner !== listing.owner) && (await this.ownerFull(tx, network, owner, resource)))
     ) {
       await this.withdraw(tx, listing.id, "catalog_full");
       return;
@@ -1668,15 +1801,13 @@ const AMOUNT = /^\d{1,39}$/;
 const MAX_REASON_LENGTH = 300;
 const MAX_EXTRA_BYTES = 2_048;
 
-/** Whether an origin's 402 offers an option on the listing's network that pays its owner. */
-function namesOwner(response: OriginResponse, listing: Listing): boolean {
+/** Whether an origin's 402 offers an option on `network` that pays one of `owners`. */
+function namesOneOf(response: OriginResponse, network: string, owners: readonly string[]): boolean {
   const required =
     response.kind === "payment_required" ? usablePaymentRequired(response.paymentRequired) : undefined;
   return (
     required !== undefined &&
-    originOptions(required, listing.identity.network).some(
-      (option) => baseAccount(option.payTo) === listing.owner,
-    )
+    originOptions(required, network).some((option) => owners.includes(baseAccount(option.payTo) ?? ""))
   );
 }
 
@@ -1867,7 +1998,8 @@ function withExampleOf(content: ListingContent, url: string): ListingContent | u
     } catch {
       return undefined;
     }
-    if (value === "") return undefined;
+    // Any payer chose it, and the listing shows it: only a short value without control characters.
+    if (value === "" || value.length > MAX_EXAMPLE_LENGTH || /\p{C}/u.test(value)) return undefined;
     pathParams[name.slice(1)] = value;
   }
   return {
@@ -1925,7 +2057,7 @@ function unprovenSettlement(
 function ownerFull(network: string): CatalogOutcome {
   return rejected(
     "bazaar_catalog_full",
-    `This payTo holds as many published listings on ${network} as one seller may; the resource will be cataloged on a later settlement once one of them expires.`,
+    `This payTo holds as many published listings on ${network} as one seller may at one origin; the resource will be cataloged on a later settlement once one of them expires.`,
   );
 }
 

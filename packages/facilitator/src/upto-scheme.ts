@@ -36,7 +36,14 @@ import { LEDGER_FRESH_MS, LatestLedger } from "./latest-ledger.ts";
 import { silentLogger, type Logger } from "./logger.ts";
 import { uptoTimeoutSeconds, type NetworkPolicy, type UptoPolicy } from "./policy.ts";
 import { existingAccounts } from "./provision.ts";
-import { attemptOf, reasonFor, settleFailed, verifyAccepted, verifyRejected } from "./responses.ts";
+import {
+  attemptOf,
+  reasonFor,
+  resourceHashOf,
+  settleFailed,
+  verifyAccepted,
+  verifyRejected,
+} from "./responses.ts";
 import { uptoPreflight, type UptoPreflight } from "./upto-preflight.ts";
 
 /** See scheme.ts: verify may answer from a ledger reading one ledger close old, settle may not. */
@@ -92,6 +99,11 @@ export interface UptoSchemeOptions {
   readonly authorityReady?: () => boolean;
   /** The authority before a sponsor rotation, accepted until `validUntil`; see `UptoSetup.previousAuthority`. */
   readonly previousAuthority?: { readonly signer: FacilitatorStellarSigner; readonly validUntil: Date };
+  /**
+   * The largest `maxTimeoutSeconds` the network ever accepted, for the hold after a restore; the policy's
+   * current one when it is larger or this is unset. See `UptoSetup.longestTimeoutSeconds`.
+   */
+  readonly longestTimeoutSeconds?: number;
   /** The clock the previous authority's grace is judged by; `Date.now` by default. */
   readonly now?: () => number;
   readonly log?: Logger;
@@ -265,6 +277,7 @@ export class StellarUptoScheme implements SchemeNetworkFacilitator {
           reserveFeeStroops: BigInt(this.options.upto.maxTransactionFeeStroops),
           payTo: requirements.payTo,
           ...attemptOf(payload),
+          resourceHash: resourceHashOf(payload),
         },
         {
           submit: async (context) =>
@@ -320,7 +333,9 @@ export class StellarUptoScheme implements SchemeNetworkFacilitator {
    */
   private async restoreHold(prepared: Prepared): Promise<string | undefined> {
     const { currentLedger, ledgerSeconds } = prepared;
-    const holdLedgers = restoreHoldLedgers(uptoTimeoutSeconds(this.options.policy).max);
+    const holdLedgers = restoreHoldLedgers(
+      Math.max(uptoTimeoutSeconds(this.options.policy).max, this.options.longestTimeoutSeconds ?? 0),
+    );
     const recorded = await this.options.engine.rewindAnchor();
     if (recorded === undefined) return undefined;
     if (recorded === null) {
@@ -356,8 +371,9 @@ export class StellarUptoScheme implements SchemeNetworkFacilitator {
 
   /**
    * Verify's read of the settlement ledger: an authorization that is being settled, or was, is not
-   * valid for another payment. A ledger that cannot be read skips the check; the network's nonce
-   * check still refuses a consumed authorization.
+   * valid for another payment. A ledger that cannot be read skips the check when every settlement is on
+   * chain, where the network's nonce check still refuses a consumed authorization. A zero settled
+   * off-chain is used up only in the ledger, so with those the verification fails instead.
    */
   private async alreadySubmitted(key: SettlementKey): Promise<VerifyResponse | undefined> {
     let record;
@@ -368,7 +384,12 @@ export class StellarUptoScheme implements SchemeNetworkFacilitator {
         { err: error, network: this.options.network },
         "verify could not read the settlement ledger",
       );
-      return undefined;
+      if (this.options.upto.zeroSettlement !== "offchain") return undefined;
+      return verifyRejected(
+        "unexpected_verify_error",
+        "The settlement records could not be read; retry shortly.",
+        key.payer,
+      );
     }
     if (record === undefined) return undefined;
     const payer = record.key.payer;
@@ -504,7 +525,7 @@ export class StellarUptoScheme implements SchemeNetworkFacilitator {
     const code = registeredCode(result.errorReason);
     return settleFailed({
       code,
-      reason: code === result.errorReason ? result.errorMessage : undefined,
+      reason: code === result.errorReason ? this.publicReason(code, result.errorMessage) : undefined,
       network: this.options.network,
       payer,
       transaction: result.transaction,
@@ -563,7 +584,25 @@ export class StellarUptoScheme implements SchemeNetworkFacilitator {
         this.log.warn({ err: error, network: this.options.network }, "could not look up the payer account");
       }
     }
-    return { code: registered, reason: registered === code ? reason : reasonFor(registered) };
+    return {
+      code: registered,
+      reason: registered === code ? this.publicReason(registered, reason) : reasonFor(registered),
+    };
+  }
+
+  /**
+   * The reason a caller sees. An unexpected error's text is whatever the RPC client threw, which can
+   * name the provider: it is logged, and the code's own reason is answered.
+   */
+  private publicReason(code: UptoResponseCode, reason: string | undefined): string | undefined {
+    if (code !== "unexpected_verify_error" && code !== "unexpected_settle_error") return reason;
+    if (reason !== undefined) {
+      this.log.error(
+        { network: this.options.network, code, reason },
+        "the upto mechanism failed unexpectedly",
+      );
+    }
+    return undefined;
   }
 }
 

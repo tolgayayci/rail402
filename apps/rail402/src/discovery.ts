@@ -18,6 +18,9 @@ import {
   usagePrivate,
   usageVisible,
   type CatalogStore,
+  type DiscoveryItem,
+  type ListingUsage,
+  type ResourceListings,
 } from "@rail402.dev/bazaar";
 
 /** Largest page the list endpoint returns (x402 v2 §8.1: 1-100). Larger requests are clamped. */
@@ -502,6 +505,20 @@ export function discoveryRoutes(
     return c.json(toErrorBody(httpError("rate_limited")), 429);
   };
 
+  /** Where a network publishes counts only, its listings show the day of their last settlement. */
+  const coarse = <T extends Pick<DiscoveryItem, "rail402">>(item: T): T => ({
+    ...item,
+    rail402: {
+      ...item.rail402,
+      listings: item.rail402.listings.map((listing) =>
+        listing.lastSettled === undefined || usageDetail(listing.network) !== "counts"
+          ? listing
+          : { ...listing, lastSettled: dayOf(new Date(listing.lastSettled)).toISOString() },
+      ),
+    },
+  });
+  const itemOf = (listings: ResourceListings) => coarse(toDiscoveryItem(listings));
+
   if (search !== undefined) {
     app.get("/search", async (c) => {
       const parsed = searchQuery.safeParse(c.req.query());
@@ -530,11 +547,11 @@ export function discoveryRoutes(
           },
           limit,
           ...(query.cursor === undefined ? {} : { cursor: query.cursor }),
-          fit: (page) => itemsWithin(page.map(toDiscoveryItem)),
+          fit: (page) => itemsWithin(page.map(itemOf)),
         });
         return c.json({
           x402Version: 2,
-          resources: result.resources.map(toDiscoveryItem),
+          resources: result.resources.map(itemOf),
           partialResults: result.partialResults,
           // The spec's `pagination.limit` is the number of results in this page.
           pagination: { limit: result.resources.length, cursor: result.nextCursor },
@@ -576,7 +593,7 @@ export function discoveryRoutes(
     });
     // A page that would exceed the byte budget ends early; its limit then says how many it holds, so
     // offset + limit continues where it ended.
-    const published = items.map(toDiscoveryItem);
+    const published = items.map(itemOf);
     const kept = itemsWithin(published);
     return c.json({
       x402Version: 2,
@@ -592,7 +609,7 @@ export function discoveryRoutes(
     const listing = ID.test(id) ? await store.get(id) : undefined;
     if (listing === undefined) return c.json(toErrorBody(bazaarError("discovery_listing_not_found")), 404);
     // A pending or withdrawn listing shows its state, never metadata its origin has not confirmed.
-    return c.json(toListingDetail(listing));
+    return c.json(coarse(toListingDetail(listing)));
   });
 
   // A listing's history, oldest first, a page at a time: `after` is the last version already read.
@@ -675,7 +692,7 @@ export function discoveryRoutes(
     }
     const counts = usageDetail(network) === "counts";
     const usage = await store.listingUsage(listing, counts ? 0 : MAX_RECENT_OBSERVATIONS);
-    return c.json(toListingUsageResponse(listing.id, counts ? { ...usage, recent: [] } : usage));
+    return c.json(toListingUsageResponse(listing.id, counts ? countsOf(usage) : usage));
   });
 
   // How a seller's listings on one network were paid for. A seller without listings has none.
@@ -696,10 +713,34 @@ export function discoveryRoutes(
     const refused = limited(c, "/discovery/sellers/:payTo/usage", SELLER_USAGE_COST);
     if (refused !== undefined) return refused;
     const usage = await store.sellerUsage(payTo, parsed.data.network, MAX_SELLER_USAGE_LISTINGS);
-    return c.json(toSellerUsageResponse(payTo, parsed.data.network, usage));
+    const counts = usageDetail(parsed.data.network) === "counts";
+    return c.json(
+      toSellerUsageResponse(
+        payTo,
+        parsed.data.network,
+        counts ? { ...usage, listings: usage.listings.map(daysOf) } : usage,
+      ),
+    );
   });
 
   return app;
+}
+
+/** The UTC day of a time: with `counts`, a listing's exact times would name the settlements behind them. */
+function dayOf(time: Date): Date {
+  return new Date(Math.floor(time.getTime() / 86_400_000) * 86_400_000);
+}
+
+function daysOf<T extends { readonly firstObservedAt?: Date; readonly lastObservedAt?: Date }>(usage: T): T {
+  return {
+    ...usage,
+    ...(usage.firstObservedAt === undefined ? {} : { firstObservedAt: dayOf(usage.firstObservedAt) }),
+    ...(usage.lastObservedAt === undefined ? {} : { lastObservedAt: dayOf(usage.lastObservedAt) }),
+  };
+}
+
+function countsOf(usage: ListingUsage): ListingUsage {
+  return { ...daysOf(usage), recent: [] };
 }
 
 function invalid(c: Context, error: z.ZodError) {

@@ -14,6 +14,11 @@ export interface SettleLimitsOptions {
    * by every replica when it is backed by the database.
    */
   readonly take: (key: string, perMinute: number) => number | Promise<number>;
+  /**
+   * Gives back one settlement `take` counted for `key` and that another limit then refused, so a payment
+   * refused by its payTo's limit does not use up its payer's; unset = it does.
+   */
+  readonly giveBack?: (key: string, perMinute: number) => void | Promise<void>;
   /** Settlements one payer may start per minute on the network; unset = no limit. */
   readonly payerPerMinute?: number;
   /**
@@ -23,8 +28,8 @@ export interface SettleLimitsOptions {
    */
   readonly payToPerMinute?: number;
   /**
-   * The failed-settlement cooldown: a payer whose settlements were included and failed this many
-   * times in the last hour is refused until the hour moves on; unset = off.
+   * The failed-settlement cooldown: a payer who caused this many included failures in the last hour is
+   * refused until the hour moves on; unset = off. A failure the recipient caused does not count.
    */
   readonly failuresPerHour?: number;
   /** Counts a payer's included failures (`SettlementLedger.failuresSince`). */
@@ -45,7 +50,8 @@ export interface SettleLimitsOptions {
  * the sponsor signs): a flood of payloads with garbage signatures that name a seller or a wallet
  * cannot use up their quota. Forged payloads are bounded by the per-address and per-key request
  * limits instead. The cooldown only reads included failures, which a forged payload cannot cause, so
- * it runs at admission, before any RPC work.
+ * it runs at admission, before any RPC work, and again just before the sponsor signs, for the failures
+ * that arrived meanwhile.
  */
 export class SettleLimits implements SponsorGuard {
   private readonly options: SettleLimitsOptions;
@@ -60,9 +66,16 @@ export class SettleLimits implements SponsorGuard {
     const inner = await this.options.inner?.admit(context);
     if (inner !== undefined && !inner.ok) return inner;
     if (context === undefined) return { ok: true };
+    return (await this.cooldown(context)) ?? { ok: true };
+  }
+
+  /** The cooldown's refusal of the payer, if it is in force. */
+  private async cooldown(
+    context: AdmissionContext,
+  ): Promise<({ readonly ok: false } & AdmissionRefusal) | undefined> {
     const { network } = this.options;
     const failures = this.options.failuresPerHour;
-    if (failures === undefined || this.options.ledger?.failuresSince === undefined) return { ok: true };
+    if (failures === undefined || this.options.ledger?.failuresSince === undefined) return undefined;
     try {
       const count = await this.options.ledger.failuresSince(
         network,
@@ -78,7 +91,7 @@ export class SettleLimits implements SponsorGuard {
     } catch {
       if (this.options.failClosed) return this.unavailable();
     }
-    return { ok: true };
+    return undefined;
   }
 
   /** Counts a payment whose signature was proven against the payer and payTo limits. */
@@ -87,13 +100,13 @@ export class SettleLimits implements SponsorGuard {
   ): Promise<{ readonly ok: true } | ({ readonly ok: false } & AdmissionRefusal)> {
     const inner = await this.options.inner?.admitVerified?.(context);
     if (inner !== undefined && !inner.ok) return inner;
+    const cooling = await this.cooldown(context);
+    if (cooling !== undefined) return cooling;
     const { network } = this.options;
+    const payerBucket = `n:${network}|payer:${context.payer}`;
     try {
       if (this.options.payerPerMinute !== undefined) {
-        const wait = await this.options.take(
-          `n:${network}|payer:${context.payer}`,
-          this.options.payerPerMinute,
-        );
+        const wait = await this.options.take(payerBucket, this.options.payerPerMinute);
         if (wait > 0) {
           return this.refuse(
             "payer_rate",
@@ -104,6 +117,9 @@ export class SettleLimits implements SponsorGuard {
       if (this.options.payToPerMinute !== undefined && context.payTo !== undefined) {
         const wait = await this.options.take(payToBucket(network, context), this.options.payToPerMinute);
         if (wait > 0) {
+          if (this.options.payerPerMinute !== undefined) {
+            await this.options.giveBack?.(payerBucket, this.options.payerPerMinute);
+          }
           return this.refuse(
             "payto_rate",
             `This payTo received too many settlements from this caller on ${network}; retry in ${String(wait)} s.`,

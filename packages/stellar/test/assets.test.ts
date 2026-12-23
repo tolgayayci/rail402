@@ -179,14 +179,14 @@ describe("AssetDirectory.readFacts", () => {
     decimals: nativeToScVal(6, { type: "u32" }),
   };
   /** Answers each call by its function name, after `failures` RPC failures. */
-  const token = (failures: number) => {
+  const token = (failures: number, answers = facts) => {
     let calls = 0;
     const server = {
       simulateTransaction: (transaction: { operations: { func: xdr.HostFunction }[] }) => {
         calls++;
         if (calls <= failures) return Promise.reject(new Error("503 Service Unavailable"));
         const invocation = transaction.operations[0]?.func.invokeContract();
-        const value = facts[invocation?.functionName().toString() ?? ""];
+        const value = answers[invocation?.functionName().toString() ?? ""];
         return Promise.resolve(
           value === undefined
             ? { latestLedger: 100, error: ERRORS.missingWasmFunction, events: [] }
@@ -207,6 +207,13 @@ describe("AssetDirectory.readFacts", () => {
     const directory = token(3);
     expect(await directory.describe(CONTRACT)).toBeUndefined();
     expect(await directory.describe(CONTRACT)).toMatchObject({ symbol: "TEST6" });
+  });
+
+  it("reads no facts from a token whose own text is too long or holds control characters", async () => {
+    for (const symbol of ["X".repeat(33), "US\u001b[2JDC"]) {
+      const answers = { ...facts, symbol: xdr.ScVal.scvString(symbol) };
+      expect(await token(0, answers).readFacts(CONTRACT)).toBeUndefined();
+    }
   });
 
   it("is definitive when the contract answers no token facts", async () => {

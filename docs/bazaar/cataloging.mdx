@@ -200,16 +200,16 @@ page fits what stock clients accept.
 Every cataloging budget is kept per network: listings created on testnet never count against pubnet's
 quotas, and the reverse. Pubnet has stricter defaults, and a pubnet setting never falls back to a testnet one.
 
-| Budget                                                         | Testnet default | Pubnet default | Variable (`<NET>` is `TESTNET` or `PUBNET`)        |
-| -------------------------------------------------------------- | --------------- | -------------- | -------------------------------------------------- |
-| New listings the catalog publishes per hour                    | 1,000           | 200            | `<NET>_BAZAAR_MAX_NEW_LISTINGS_PER_HOUR`           |
-| New listings one `payTo` may create per hour at one origin     | 20              | 5              | `<NET>_BAZAAR_MAX_NEW_LISTINGS_PER_OWNER_PER_HOUR` |
-| New listings the settlements of one payer create per hour      | 10              | 5              | `<NET>_BAZAAR_MAX_NEW_LISTINGS_PER_PAYER_PER_HOUR` |
-| Origin requests one host receives per minute                   | 30              | 10             | `<NET>_BAZAAR_ORIGIN_CHECKS_PER_HOST_PER_MINUTE`   |
-| Listings published at once                                     | 5,000           | 25,000         | `<NET>_BAZAAR_MAX_PUBLISHED_LISTINGS`              |
-| Listings one `payTo` may have published at once (0: no limit)  | 0               | 250            | `<NET>_BAZAAR_MAX_PUBLISHED_PER_OWNER`             |
-| Hours an unverified listing stays after its last settlement    | 168             | 168            | `<NET>_BAZAAR_UNVERIFIED_TTL_HOURS`                |
-| Days any listing stays after its last settlement (0: no limit) | 90              | 90             | `<NET>_BAZAAR_IDLE_TTL_DAYS`                       |
+| Budget                                                              | Testnet default | Pubnet default | Variable (`<NET>` is `TESTNET` or `PUBNET`)        |
+| ------------------------------------------------------------------- | --------------- | -------------- | -------------------------------------------------- |
+| New listings the catalog publishes per hour                         | 1,000           | 200            | `<NET>_BAZAAR_MAX_NEW_LISTINGS_PER_HOUR`           |
+| New listings one `payTo` may create per hour at one origin          | 20              | 5              | `<NET>_BAZAAR_MAX_NEW_LISTINGS_PER_OWNER_PER_HOUR` |
+| New listings the settlements of one payer create per hour           | 10              | 5              | `<NET>_BAZAAR_MAX_NEW_LISTINGS_PER_PAYER_PER_HOUR` |
+| Origin requests one host receives per minute                        | 30              | 10             | `<NET>_BAZAAR_ORIGIN_CHECKS_PER_HOST_PER_MINUTE`   |
+| Listings published at once                                          | 5,000           | 25,000         | `<NET>_BAZAAR_MAX_PUBLISHED_LISTINGS`              |
+| Listings one `payTo` may have published at one origin (0: no limit) | 0               | 250            | `<NET>_BAZAAR_MAX_PUBLISHED_PER_OWNER`             |
+| Hours an unverified listing stays after its last settlement         | 168             | 168            | `<NET>_BAZAAR_UNVERIFIED_TTL_HOURS`                |
+| Days any listing stays after its last settlement (0: no limit)      | 90              | 90             | `<NET>_BAZAAR_IDLE_TTL_DAYS`                       |
 
 The owner's quota is kept per origin (scheme, host and port). A listing counts toward it from its first
 publication, once that origin confirmed a settlement that paid the owner its price there: an `exact` payment of the listed
@@ -248,7 +248,8 @@ with its first content (while the network has room), a listing with an origin on
 A listing that was never published, because its origin never confirmed it, is deleted with its history once
 it has stayed withdrawn for 7 days (`listing_pruned`): what a payer echoed for it was never public, and a later
 settlement stages it again. Together these bound what free testnet payments can add to the catalog. On pubnet, where room is the scarce
-part, one `payTo` may also hold at most `<NET>_BAZAAR_MAX_PUBLISHED_PER_OWNER` published listings, and a listing
+part, one `payTo` may also hold at most `<NET>_BAZAAR_MAX_PUBLISHED_PER_OWNER` published listings at one origin
+(another party's host that names your `payTo` never uses up your room), and a listing
 whose seller stops being paid leaves after `<NET>_BAZAAR_IDLE_TTL_DAYS`: a party that publishes from origins it
 later abandons cannot keep the network full, and comes back only when an origin confirms a listing again.
 

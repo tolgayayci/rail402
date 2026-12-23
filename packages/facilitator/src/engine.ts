@@ -19,7 +19,7 @@ import {
   type StellarNetwork,
 } from "@rail402.dev/stellar";
 import { AssetKinds } from "./asset-kinds.ts";
-import type { ChannelPool } from "./channels.ts";
+import type { ChannelLease, ChannelPool } from "./channels.ts";
 import {
   explainFailedTransaction,
   explainFailedUptoTransaction,
@@ -56,7 +56,14 @@ import {
   type SettlementObserver,
 } from "./observer.ts";
 import type { NetworkPolicy } from "./policy.ts";
-import { attemptOf, markRepeat, settleFailed, settleSucceeded, type FacilitatorCode } from "./responses.ts";
+import {
+  attemptOf,
+  markRepeat,
+  resourceHashOf,
+  settleFailed,
+  settleSucceeded,
+  type FacilitatorCode,
+} from "./responses.ts";
 import {
   findThirdPartySettlement,
   nonceLedgerKey,
@@ -64,6 +71,13 @@ import {
   type ThirdPartyMiss,
   type ThirdPartySettlement,
 } from "./third-party.ts";
+
+/**
+ * How long after a settlement's claim its nonce, read unused past the authorization's expiration, still
+ * proves that nothing consumed it: pubnet keeps a temporary entry for at least 17,280 ledgers, about a
+ * day, and this leaves half of it as margin.
+ */
+const NONCE_ENTRY_MIN_MS = 12 * 3_600_000;
 
 export interface SettlementTiming {
   /** How long a settle request waits for a free channel. */
@@ -202,6 +216,8 @@ export interface SettlementIntent {
   readonly payTo?: string;
   /** The resource server's settle attempt id, recorded with the claim and echoed in repeats. */
   readonly attempt?: string;
+  /** SHA-256 of the request's resource and discovery metadata, recorded with the claim (`resourceHashOf`). */
+  readonly resourceHash?: string;
 }
 
 /** What the engine gives a scheme to build, sign and submit its settlement transaction with. */
@@ -353,6 +369,7 @@ export class SettlementEngine {
         ? { amount: requirements.amount }
         : {}),
       ...attemptOf(payload),
+      resourceHash: resourceHashOf(payload),
     };
     return this.execute(intent, {
       submit: (context) => this.exactScheme(context).settle(payload, requirements),
@@ -463,6 +480,7 @@ export class SettlementEngine {
         caller: caller?.subject ?? PUBLIC_CALLER,
         ...(caller?.serviceFeeUsd === undefined ? {} : { serviceFeeUsd: caller.serviceFeeUsd }),
         ...(intent.attempt === undefined ? {} : { attempt: intent.attempt }),
+        ...(intent.resourceHash === undefined ? {} : { resourceHash: intent.resourceHash }),
         ...(sponsored && limits.length > 0 ? { reserveFeeStroops: this.reservationOf(intent), limits } : {}),
       });
     } catch (error) {
@@ -473,9 +491,9 @@ export class SettlementEngine {
       this.log.warn({ network, scope: error.limit.scope, reason }, "settlement refused by a fee budget");
       return this.failed(intent.scheme, {
         code:
-          error.limit.scope === "caller"
-            ? codesOf(intent.scheme).callerBudgetExhausted
-            : codesOf(intent.scheme).sponsorUnavailable,
+          error.limit.scope === "network"
+            ? codesOf(intent.scheme).sponsorUnavailable
+            : codesOf(intent.scheme).callerBudgetExhausted,
         reason,
         payer,
         amount: intent.amount,
@@ -489,7 +507,7 @@ export class SettlementEngine {
     try {
       return execution.offchain === undefined
         ? await this.runClaimed(intent, execution, record, owner, admissionContext)
-        : await this.runOffchain(intent, execution, record, owner);
+        : await this.runOffchain(intent, execution, record, owner, admissionContext);
     } finally {
       this.driving.delete(record.id);
     }
@@ -505,6 +523,7 @@ export class SettlementEngine {
     execution: SettlementExecution,
     record: SettlementRecord,
     owner: string,
+    admissionContext: AdmissionContext,
   ): Promise<SettleResponse> {
     let result: SettleResponse | undefined;
     try {
@@ -522,6 +541,13 @@ export class SettlementEngine {
     if (!result.success) {
       await this.options.ledger.abandon(record.id, owner);
       return execution.unsigned(result);
+    }
+    // It costs no fee, but each one leaves a record: the payment is proven now, so the payer's and the
+    // payTo's limits count it like any other.
+    const verdict = await this.options.guard?.admitVerified?.(admissionContext);
+    if (verdict !== undefined && !verdict.ok) {
+      await this.options.ledger.abandon(record.id, owner);
+      return this.refusedByGuard(intent, verdict);
     }
     const { record: finished, transitioned } = await this.options.ledger.finish(
       record.id,
@@ -578,7 +604,10 @@ export class SettlementEngine {
     const { network } = this.options;
     const { payer } = intent;
     const waitStarted = Date.now();
-    const channel = await this.leaseChannel(waitStarted);
+    const channel = await this.leaseChannel(waitStarted, {
+      id: owner,
+      ...(admissionContext.caller === undefined ? {} : { caller: admissionContext.caller.subject }),
+    });
     this.observer.leaseWait(network, Date.now() - waitStarted, channel !== undefined);
     if (channel === undefined) {
       await this.options.ledger.abandon(record.id, owner);
@@ -666,7 +695,7 @@ export class SettlementEngine {
     let current = await this.options.ledger.get(record.id);
     if (current === undefined || current.owner !== owner) {
       // Our claim was taken over (it outlived claimTtlMs before signing). The new owner finishes it.
-      await this.options.channels.release(channel);
+      await this.options.channels.release(channel, owner);
       return this.answerExisting(current ?? record, intent.scheme);
     }
 
@@ -679,7 +708,7 @@ export class SettlementEngine {
       if (after !== undefined && after.state !== "claimed" && after.owner === owner) {
         current = after;
       } else {
-        await this.options.channels.release(channel);
+        await this.options.channels.release(channel, owner);
         if (verifiedRefusal !== undefined) return this.refusedByGuard(intent, verifiedRefusal);
         return execution.unsigned(
           upstreamResult ??
@@ -735,14 +764,14 @@ export class SettlementEngine {
    * someone still uses the account, so it is quarantined again (for twice as long) and another channel
    * is leased instead. A failed read leases it anyway; a conflict would quarantine it again.
    */
-  private async leaseChannel(waitStarted: number): Promise<string | undefined> {
+  private async leaseChannel(waitStarted: number, lease: ChannelLease): Promise<string | undefined> {
     const { channels } = this.options;
     for (let attempt = 0; ; attempt++) {
       const remaining =
         attempt === 0
           ? this.timing.channelWaitMs
           : Math.max(0, this.timing.channelWaitMs - (Date.now() - waitStarted));
-      const channel = await channels.acquire(remaining);
+      const channel = await channels.acquire(remaining, lease);
       if (channel === undefined) return undefined;
       const moved = await this.movedSinceQuarantine(channel);
       if (moved === undefined) return channel;
@@ -750,7 +779,7 @@ export class SettlementEngine {
         { channel, quarantinedAt: moved.quarantinedAt, accountSequence: moved.accountSequence },
         "the quarantined channel's sequence number moved again; quarantining it again",
       );
-      await channels.quarantine(channel, this.timing.channelQuarantineMs, moved.accountSequence);
+      await channels.quarantine(channel, this.timing.channelQuarantineMs, moved.accountSequence, lease.id);
       if (Date.now() - waitStarted >= this.timing.channelWaitMs) return undefined;
     }
   }
@@ -814,6 +843,8 @@ export class SettlementEngine {
       const landing = await this.landing(record, status);
       if (landing.kind === "landed") return landing.response;
       if (landing.kind !== "absent") {
+        // Only the payment's outcome waits: bytes nobody accepted hold no sequence number.
+        if (!(await this.sendsMayBePublic(record))) await this.giveBackChannel(record);
         this.log.warn(
           { settlement: record.id, transaction: hash, rejection, landing: landing.kind },
           "the network refused the settlement's first submission for good, but another transaction can still carry the payer's authorization; waiting until it expires",
@@ -825,17 +856,29 @@ export class SettlementEngine {
       { settlement: record.id, transaction: hash, rejection },
       "the network refused the settlement's first submission for good",
     );
+    return this.finishRefused(record, rejection, true);
+  }
+
+  /**
+   * Finishes a settlement whose bytes the network refused for good (`rejection`, when it is known).
+   * Bytes no send ever had accepted (`neverQueued`) were never queued, so nothing was charged for them.
+   */
+  private finishRefused(
+    record: SettlementRecord,
+    rejection: string | undefined,
+    neverQueued: boolean,
+  ): Promise<SettleResponse> {
     return this.complete(
       record,
       "failed",
       this.failed(record.scheme, {
         code: codesOf(record.scheme).submissionFailed,
-        reason: `The network rejected the settlement transaction (${rejection}); no funds moved.`,
+        reason: `The network rejected the settlement transaction${rejection === undefined ? "" : ` (${rejection})`}; no funds moved.`,
         payer: record.key.payer,
-        transaction: hash,
+        transaction: record.transactionHash,
         amount: uptoAmountOf(record),
       }),
-      { feeChargedStroops: 0n },
+      neverQueued ? { feeChargedStroops: 0n } : {},
     );
   }
 
@@ -1020,7 +1063,8 @@ export class SettlementEngine {
    * Gives a waiting settlement's channel back once its recorded bytes can never apply: another
    * transaction took their sequence number (`sequenceTaken` proved it, and `conflict` carries the
    * account's sequence number seen then), or they were included and failed, which used the number
-   * themselves. The ledger marks the channel released (`SettlementLedger.releaseChannel`), and only the
+   * themselves, or the network refused them for good and no send was ever accepted, so they are held by
+   * nobody and are never sent again. The ledger marks the channel released (`SettlementLedger.releaseChannel`), and only the
    * caller that marked it hands the channel back: quarantined after a conflict, released otherwise.
    * Finishing the settlement later releases nothing. With a ledger that cannot mark it, the settlement
    * keeps its channel until it finishes.
@@ -1044,8 +1088,15 @@ export class SettlementEngine {
     }
     if (!released) return;
     try {
-      if (conflict === undefined) await channels.release(channel);
-      else await channels.quarantine(channel, this.timing.channelQuarantineMs, conflict.accountSequence);
+      if (conflict === undefined) await channels.release(channel, record.owner);
+      else {
+        await channels.quarantine(
+          channel,
+          this.timing.channelQuarantineMs,
+          conflict.accountSequence,
+          record.owner,
+        );
+      }
     } catch (error) {
       this.log.error({ err: error, settlement: record.id, channel }, "could not hand the channel back");
       return;
@@ -1053,7 +1104,7 @@ export class SettlementEngine {
     this.log.warn(
       { settlement: record.id, transaction: record.transactionHash, channel, ...conflict },
       conflict === undefined
-        ? "the settlement's transaction failed on chain while the payer's authorization can still be carried by another transaction until it expires; the channel is released while the settlement's outcome waits"
+        ? "the settlement's transaction can no longer apply while the payer's authorization may still be carried by another one until it expires; the channel is released while the settlement's outcome waits"
         : "another transaction took the channel's sequence number; the channel is quarantined while the settlement's outcome waits",
     );
   }
@@ -1261,6 +1312,10 @@ export class SettlementEngine {
           if (landing.kind === "absent") {
             const finished = await this.finishSequenceTaken(record, status);
             if (finished !== undefined) return settled(finished);
+            // Bytes the network refused for good and no send ever had accepted.
+            if (!(await this.sendsMayBePublic(record))) {
+              return settled(await this.finishRefused(record, undefined, true));
+            }
           }
           if (Date.now() >= deadline) return pending(undecided);
           await sleep(this.timing.pollIntervalMs);
@@ -1282,7 +1337,11 @@ export class SettlementEngine {
           if (landing.kind === "behind") undecided = { reason: "behind" };
           // The inner transaction may have failed inside someone else's fee bump, which gave the channel
           // back (see `landing`): its bytes are then not sent again.
-          if (landing.kind !== "absent") channelGivenBack ||= await this.gaveChannelBack(record);
+          // So do bytes refused for good that no send ever had accepted.
+          if (landing.kind !== "absent" && !channelGivenBack) {
+            if (!(await this.sendsMayBePublic(record))) await this.giveBackChannel(record);
+            channelGivenBack = await this.gaveChannelBack(record);
+          }
           // An `upto` absence covers only the ledgers read so far, and the refusal only this fee bump:
           // the inner transaction a send may have exposed can still land in someone else's fee bump
           // while a later ledger can include it. Such a settlement waits until none can (as `exact`
@@ -1291,21 +1350,7 @@ export class SettlementEngine {
           const stillIncludable =
             mayBePublic && record.scheme === "upto" && includableAfter(status, validUntil, maxLedger);
           if (landing.kind === "absent" && !stillIncludable) {
-            return settled(
-              await this.complete(
-                record,
-                "failed",
-                this.failed(record.scheme, {
-                  code: codes.submissionFailed,
-                  reason: `The network rejected the settlement transaction (${rejection}); no funds moved.`,
-                  payer,
-                  transaction: hash,
-                  amount,
-                }),
-                // Bytes no send ever had accepted were never queued, so nothing was charged for them.
-                mayBePublic ? {} : { feeChargedStroops: 0n },
-              ),
-            );
+            return settled(await this.finishRefused(record, rejection, !mayBePublic));
           }
           this.log.warn(
             {
@@ -1457,6 +1502,15 @@ export class SettlementEngine {
       if (readAt <= signed.signatureExpirationLedger) {
         return record.scheme === "upto" ? { kind: "absent" } : { kind: "wait" };
       }
+      // Past the expiration a consumed nonce's entry may have lapsed; until the network's minimum entry
+      // lifetime has passed since the claim it cannot have.
+      if (othersCanCarry(record) && Date.now() - record.createdAt > NONCE_ENTRY_MIN_MS) {
+        this.log.warn(
+          { settlement: record.id, transaction: record.transactionHash },
+          "the payer's nonce reads unused so long after the claim that its entry may have lapsed; whether another transaction carried the authorization cannot be told",
+        );
+        return { kind: "unproven" };
+      }
     }
     return retained ? { kind: "absent" } : { kind: "unproven" };
   }
@@ -1493,8 +1547,31 @@ export class SettlementEngine {
     hash: string,
     options: { readonly sponsorPaid: boolean } = { sponsorPaid: true },
   ): Promise<FailedFinish> {
-    const payer = record.key.payer;
     const cause = await this.explainFailure(record, status);
+    const decided = await this.decideFailed(record, status, hash, cause, options);
+    // The sponsor paid for it already: the cooldown counts it while the payment's outcome still waits. A
+    // used nonce may still turn out to be the payment settled by someone else's transaction.
+    if (
+      decided.kind !== "finished" &&
+      options.sponsorPaid &&
+      payerCaused(cause.code) &&
+      cause.code !== codesOf(record.scheme).nonceUsed
+    ) {
+      await this.options.ledger.recordPayerFailure?.(record.id).catch((error: unknown) => {
+        this.log.warn({ err: error, settlement: record.id }, "could not count the payer's failure");
+      });
+    }
+    return decided;
+  }
+
+  private async decideFailed(
+    record: SettlementRecord,
+    status: rpc.Api.GetFailedTransactionResponse,
+    hash: string,
+    cause: FailureCause,
+    options: { readonly sponsorPaid: boolean },
+  ): Promise<FailedFinish> {
+    const payer = record.key.payer;
     const fee = options.sponsorPaid ? feeCharged(status) : undefined;
     const amount = uptoAmountOf(record);
     const codes = codesOf(record.scheme);
@@ -1543,7 +1620,11 @@ export class SettlementEngine {
         transaction: hash,
         amount,
       }),
-      { feeChargedStroops: fee, onChainFailure: true },
+      {
+        feeChargedStroops: fee,
+        onChainFailure: true,
+        payerFailed: options.sponsorPaid && payerCaused(cause.code),
+      },
     );
     return { kind: "finished", response };
   }
@@ -1801,6 +1882,8 @@ export class SettlementEngine {
     details: {
       feeChargedStroops?: bigint | undefined;
       onChainFailure?: boolean;
+      /** The payer caused the failure (`payerCaused`) and the sponsor paid for it. */
+      payerFailed?: boolean;
       settledBy?: SettledBy;
       /**
        * Another transaction took the channel's sequence number: quarantine it instead of releasing it,
@@ -1813,6 +1896,7 @@ export class SettlementEngine {
     const { record: finished, transitioned } = await this.options.ledger.finish(record.id, state, response, {
       settledBy,
       ...(details.feeChargedStroops === undefined ? {} : { feeChargedStroops: details.feeChargedStroops }),
+      ...(details.payerFailed === true ? { payerFailed: true } : {}),
     });
     // A settlement that gave its channel back earlier (`giveBackChannel`) releases nothing: the channel
     // may already serve another settlement.
@@ -1822,9 +1906,10 @@ export class SettlementEngine {
           record.channel,
           this.timing.channelQuarantineMs,
           details.quarantine.sequence,
+          record.owner,
         );
       } else {
-        await this.options.channels.release(record.channel);
+        await this.options.channels.release(record.channel, record.owner);
       }
     }
     if (transitioned) {
@@ -1973,7 +2058,7 @@ export class SettlementEngine {
    */
   private async answerExisting(record: SettlementRecord, scheme: string): Promise<SettleResponse> {
     this.observer.repeat(this.options.network, scheme);
-    const { response, settledBy, attempt } = await this.awaitExisting(record, scheme);
+    const { response, settledBy, attempt, resourceHash } = await this.awaitExisting(record, scheme);
     const answer =
       !response.success || (await this.options.ledger.takeOwedSuccess?.(record.id)) === true
         ? response
@@ -1987,7 +2072,7 @@ export class SettlementEngine {
             transaction: response.transaction,
             amount: response.amount ?? uptoAmountOf(record),
           });
-    return markRepeat(answer, settledBy, attempt);
+    return markRepeat(answer, settledBy, attempt, resourceHash);
   }
 
   private async awaitExisting(
@@ -1997,6 +2082,7 @@ export class SettlementEngine {
     response: SettleResponse;
     settledBy: "rail402" | "third_party";
     attempt: string | undefined;
+    resourceHash: string | undefined;
   }> {
     const payer = record.key.payer;
     const deadline = Date.now() + this.timing.duplicateWaitMs;
@@ -2009,6 +2095,7 @@ export class SettlementEngine {
           response: current.response,
           settledBy: current.settledBy ?? "rail402",
           attempt: current.attempt,
+          resourceHash: current.resourceHash,
         };
       }
       if (current === undefined || Date.now() >= deadline) break;
@@ -2022,7 +2109,12 @@ export class SettlementEngine {
       hash === undefined
         ? this.failed(scheme, { code: codesOf(scheme).settlementInProgress, payer, amount })
         : this.failed(scheme, { code: "settlement_pending", payer, transaction: hash, amount });
-    return { response, settledBy: "rail402", attempt: latest.attempt };
+    return {
+      response,
+      settledBy: "rail402",
+      attempt: latest.attempt,
+      resourceHash: latest.resourceHash,
+    };
   }
 
   /** Upstream failed before signing: return its code, refined to the on-chain cause where possible. */
@@ -2279,6 +2371,14 @@ function endsAuthorization(
 ): boolean {
   if (cause === codes.nonceUsed) return true;
   return cause === codes.signatureExpired && expiration !== undefined && failedIn > expiration;
+}
+
+/**
+ * Whether an included failure is the payer's doing. A recipient that cannot receive (no trustline, or
+ * one that is not authorized) is not: a seller must not be able to lock a buyer out.
+ */
+function payerCaused(cause: string): boolean {
+  return !cause.includes("_recipient_");
 }
 
 /** The engine's codes for `scheme`; records written before schemes were recorded are `exact`. */

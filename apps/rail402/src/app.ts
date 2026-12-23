@@ -10,7 +10,10 @@ import { httpError, reportCode, toErrorBody, type Rail402Error } from "@rail402.
 import {
   PUBLIC_CALLER,
   addUsd,
+  RAIL402_EXTENSION,
   repeatOf,
+  repeatResourceOf,
+  resourceHashOf,
   settleFailed,
   withCaller,
   type CallerContext,
@@ -58,6 +61,7 @@ import {
   presentedKey,
   type AccessKeyRecord,
   type PresentedKey,
+  ISSUED_KEY_ID_PREFIX,
 } from "./access.ts";
 import { SIGNUP_REQUESTS_PER_MINUTE, signupRoutes, type IssuedKeyStore } from "./signup.ts";
 import { MemoryUsageMeter, accruedFee, type UsageMeter } from "./metering.ts";
@@ -222,6 +226,7 @@ export function createApp(deps: AppDependencies): Hono {
     deps.accessKeys ??
     new AccessKeys(config.auth.keys, {
       rules: config.auth.rules,
+      ...(config.auth.issuedKeys === undefined ? {} : { issuedKeys: config.auth.issuedKeys }),
       legacy: legacyKeys(
         config.auth.apiKeyHashes,
         config.networks.map((network) => network.network),
@@ -232,6 +237,7 @@ export function createApp(deps: AppDependencies): Hono {
     void Promise.resolve(limiter.sweep()).catch(() => undefined);
     void Promise.resolve(networkLimiter.sweep()).catch(() => undefined);
     fallbackLimiter.sweep();
+    discoveryFallback.sweep();
   }, 60_000);
   sweep.unref();
   const configured = new Map(config.networks.map((network) => [network.network, network]));
@@ -899,6 +905,15 @@ export function createApp(deps: AppDependencies): Hono {
           ...(record?.sponsorBudgetStroopsPerHour === undefined
             ? {}
             : { sponsorBudgetStroopsPerHour: record.sponsorBudgetStroopsPerHour }),
+          // Anyone can sign up for a key, so issued keys share one budget beside each one's own.
+          ...(record?.issued !== true || config.keySignup?.totalSponsorBudgetStroopsPerHour === undefined
+            ? {}
+            : {
+                sharedBudget: {
+                  callers: ISSUED_KEY_SUBJECTS,
+                  stroopsPerHour: config.keySignup.totalSponsorBudgetStroopsPerHour,
+                },
+              }),
         };
 
         try {
@@ -909,15 +924,21 @@ export function createApp(deps: AppDependencies): Hono {
           );
           // Extension responses (e.g. the repeat marker) travel in EXTENSION-RESPONSES only: the body
           // is what the resource server relays to the buyer in PAYMENT-RESPONSE.
-          const { extensionResponses, ...result } = answered;
-          const cataloged = await catalogOutcome(operation, payload, requirements, result);
+          const { extensionResponses: marked, ...result } = answered;
+          const repeat = "success" in answered && repeatOf(answered) !== undefined;
+          const extensionResponses = repeat ? withoutResourceHash(marked) : marked;
+          // A repeat is cataloged only for the resource the payment was settled for: a settled payment is
+          // public, and whoever repeats it may name another one.
+          const cataloged =
+            repeat && repeatResourceOf(answered) !== resourceHashOf(payload)
+              ? undefined
+              : await catalogOutcome(operation, payload, requirements, result);
           if (cataloged !== undefined) {
             metrics.catalogOutcomes.inc({ phase: operation, status: cataloged.status, code: cataloged.code });
           }
           if (cataloged !== undefined || extensionResponses !== undefined) {
             c.header("EXTENSION-RESPONSES", extensionResponsesHeader(cataloged, extensionResponses));
           }
-          const repeat = "success" in answered && repeatOf(answered) !== undefined;
           await meterUsage(subject, operation, requirements, result, repeat);
           if (!repeat && "success" in result && result.success && requirements.scheme === "upto") {
             countUpto(network, payload, result);
@@ -967,12 +988,19 @@ export function createApp(deps: AppDependencies): Hono {
         network: requirements.network,
         operation,
         outcome,
-        asset: typeof requirements.asset === "string" ? requirements.asset.slice(0, 64) : "",
+        // Only the assets the network serves have a counter of their own: anything else is the caller's
+        // text, and each new one would keep a row.
+        asset: assetLabel(requirements.network, requirements.asset),
         settledAmount: outcome === "success" ? settledAmount(requirements, result) : "0",
       });
     } catch (error) {
       log.warn({ err: error }, "usage metering failed");
     }
+  }
+
+  function assetLabel(network: string, asset: unknown): string {
+    const served = configured.get(network as StellarNetwork)?.assets.find((one) => one.contract === asset);
+    return served?.contract ?? "other";
   }
 
   /** Counts a successful `upto` settlement by the amount settled against the cap the payer signed. */
@@ -1068,6 +1096,20 @@ export function createApp(deps: AppDependencies): Hono {
   }
 
   return app;
+}
+
+/** The usage subjects of keys issued through sign-in (`subjectOf`). */
+const ISSUED_KEY_SUBJECTS = `key:${ISSUED_KEY_ID_PREFIX}`;
+
+/** The repeat marker as the resource server sees it: without the hash the service compared. */
+function withoutResourceHash(
+  extensionResponses: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  const rail402 = extensionResponses?.[RAIL402_EXTENSION] as
+    { settlement?: Record<string, unknown> } | undefined;
+  if (rail402?.settlement === undefined) return extensionResponses;
+  const { resourceHash: _compared, ...settlement } = rail402.settlement;
+  return { ...extensionResponses, [RAIL402_EXTENSION]: { ...rail402, settlement } };
 }
 
 /**

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Keypair } from "@stellar/stellar-sdk";
 import type { SettleResponse, VerifyResponse } from "@x402/core/types";
 import { MemoryCatalogStore, type Catalog, type CatalogOutcome } from "@rail402.dev/bazaar";
-import { silentLogger, type StellarFacilitator } from "@rail402.dev/facilitator";
+import { resourceHashOf, silentLogger, type StellarFacilitator } from "@rail402.dev/facilitator";
 import {
   MemoryUsageMeter,
   Metrics,
@@ -376,7 +376,15 @@ describe("repeated settlements", () => {
   } as const;
   const repeat = {
     ...settled,
-    extensionResponses: { rail402: { settlement: { repeat: true, settledBy: "rail402" } } },
+    extensionResponses: {
+      rail402: {
+        settlement: {
+          repeat: true,
+          settledBy: "rail402",
+          resourceHash: resourceHashOf({ x402Version: 2, accepted: requirements, payload: {} } as never),
+        },
+      },
+    },
   };
   const headerOf = (response: Response): unknown => {
     const header = response.headers.get("extension-responses");
@@ -405,6 +413,32 @@ describe("repeated settlements", () => {
       rail402: { settlement: { repeat: true, settledBy: "rail402" } },
       bazaar: { status: "success", code: "recorded" },
     });
+  });
+
+  it("never catalogs a repeat that names another resource than the one settled", async () => {
+    const recorded = vi.fn(() => Promise.resolve({ status: "success", code: "recorded" } as const));
+    const { app } = makeApp({
+      settle: () => Promise.resolve(repeat),
+      catalog: { recordDurably: recorded, preview: () => Promise.resolve(undefined) },
+    });
+    const response = await app.request(
+      "/settle",
+      post(
+        "/settle",
+        body({
+          paymentPayload: {
+            x402Version: 2,
+            accepted: requirements,
+            payload: { transaction: "AAAA" },
+            resource: { url: "https://other.example.com/x", description: "", mimeType: "" },
+          },
+        }),
+      ),
+    );
+    expect(headerOf(response)).toEqual({
+      rail402: { settlement: { repeat: true, settledBy: "rail402" } },
+    });
+    expect(recorded).not.toHaveBeenCalled();
   });
 
   it("meters a repeat as a repeat, never as another success, and leaves it out of the settlement count", async () => {

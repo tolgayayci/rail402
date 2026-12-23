@@ -97,11 +97,14 @@ export interface SettlementRecord extends Partial<SettlementEnvelope> {
   readonly sendsInFlight?: readonly string[];
   /**
    * Whether the settlement gave its channel back before finishing (`SettlementLedger.releaseChannel`):
-   * its recorded bytes can never apply, because another transaction took the channel's sequence number
-   * or they were included and failed (which used it), while the payment's outcome still waits.
+   * its recorded bytes can no longer apply, because another transaction took the channel's sequence
+   * number, they were included and failed (which used it), or the network refused every send of them for
+   * good, while the payment's outcome still waits.
    * Finishing it releases no channel.
    */
   readonly channelReleased?: boolean;
+  /** SHA-256 of the resource and discovery metadata of the request that started the settlement. */
+  readonly resourceHash?: string;
   /**
    * The settle attempt id of the request that holds the claim (the one that started the settlement,
    * or the one that took its stale claim over), when it carried one.
@@ -131,6 +134,8 @@ export interface ClaimDetails {
   readonly serviceFeeUsd?: string;
   /** The resource server's settle attempt id the request carried; echoed in every repeat's marker. */
   readonly attempt?: string;
+  /** SHA-256 of the request's resource and discovery metadata (`resourceHashOf`). */
+  readonly resourceHash?: string;
   /**
    * Fees the claim reserves until its envelope is recorded (then the envelope's maximum fee counts
    * instead), so concurrent claims see each other's cost before any of them has signed.
@@ -140,18 +145,35 @@ export interface ClaimDetails {
    * Hourly fee limits the claim must stay within. A new claim is refused when the fees committed in
    * a limit's scope (recorded maximum fees and open reservations) plus its own reservation would
    * exceed the cap, with `ClaimRefusedError` and nothing recorded. The check and the insert are one
-   * atomic step, across replicas. A key that is already held is answered as usual, whatever the limits.
+   * atomic step, across replicas. A key that is already held is answered as usual, whatever the limits;
+   * taking over a stale claim is a new claim, for this caller.
    */
   readonly limits?: readonly ClaimLimit[];
 }
 
 /** One hourly fee limit of a claim. */
 export interface ClaimLimit {
-  /** `network`: every settlement of the network; `caller`: those of the claim's caller. */
-  readonly scope: "network" | "caller";
+  /**
+   * `network`: every settlement of the network; `caller`: those of the claim's caller; `group`: those of
+   * every caller whose subject starts with `group`.
+   */
+  readonly scope: "network" | "caller" | "group";
+  /** The subject prefix a `group` limit covers, e.g. `key:gh-`. */
+  readonly group?: string;
   readonly capStroops: bigint;
   /** The start of the window, usually an hour ago. */
   readonly since: Date;
+}
+
+/** Whether a settlement recorded for `recorded` counts toward a limit of a claim made for `caller`. */
+export function inScope(
+  limit: Pick<ClaimLimit, "scope" | "group">,
+  recorded: string,
+  caller: string,
+): boolean {
+  if (limit.scope === "network") return true;
+  if (limit.scope === "caller") return recorded === caller;
+  return limit.group !== undefined && recorded.startsWith(limit.group);
 }
 
 /** One limit a sponsor spend reservation must stay within (`SettlementLedger.reserveSponsorSpend`). */
@@ -167,6 +189,8 @@ export interface SpendLimit {
 export interface FinishDetails {
   readonly feeChargedStroops?: bigint;
   readonly settledBy?: SettledBy;
+  /** The payer caused an included failure the sponsor paid for; see `SettlementLedger.recordPayerFailure`. */
+  readonly payerFailed?: boolean;
   /**
    * Finishes a settlement that completes without a transaction (an `upto` zero settled off-chain):
    * the record must still be an unsigned claim held by this owner, otherwise nothing changes and
@@ -211,8 +235,8 @@ export interface SettlementLedger {
   finish(id: string, state: FinalState, response: SettleResponse, details?: FinishDetails): Promise<Finished>;
   /**
    * Marks a `submitted` settlement's channel as given back, once its recorded bytes can never apply
-   * (another transaction took the channel's sequence number, or the bytes were included and failed,
-   * which used it) while its outcome still waits: the
+   * (another transaction took the channel's sequence number, the bytes were included and failed, which
+   * used it, or the network refused every send of them for good) while its outcome still waits: the
    * channel pool may lease that channel again, and finishing the settlement releases nothing. Answers
    * whether this call marked it, so only one caller hands the channel back. Optional: without it a
    * settlement keeps its channel until it finishes.
@@ -250,8 +274,14 @@ export interface SettlementLedger {
    */
   committedFeesSince(network: string, since: Date, caller?: string): Promise<bigint>;
   /**
-   * Settlements of `payer` on `network` that were included and failed (the sponsor paid their fee)
-   * and finished at or after `since`. Optional: without it the failed-settlement cooldown is off.
+   * Records that the payer caused an included failure of a settlement whose outcome still waits, so the
+   * cooldown counts it at once. Optional: without it such a failure counts when the settlement finishes.
+   */
+  recordPayerFailure?(id: string): Promise<void>;
+  /**
+   * Settlements of `payer` on `network` that were included and failed at or after `since`, at the
+   * sponsor's expense and through the payer's doing (`payerFailed`), finished or not. Optional: without
+   * it the failed-settlement cooldown is off.
    */
   failuresSince?(network: string, payer: string, since: Date): Promise<number>;
   /**

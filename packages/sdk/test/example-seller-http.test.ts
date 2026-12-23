@@ -11,6 +11,7 @@ import type { FacilitatorClient } from "@x402/core/server";
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { PUBNET, TESTNET, USDC } from "@rail402.dev/stellar";
 import { validateListing } from "@rail402.dev/sdk/seller";
+import { paymentLimits } from "../../../examples/seller-http/src/limits.ts";
 import { createApp, quoteRoute, type Network } from "../../../examples/seller-http/src/app.ts";
 
 function facilitatorFor(network: Network): FacilitatorClient {
@@ -106,6 +107,60 @@ describe("examples/seller-http paid through an idempotent facilitator", () => {
       );
       await Promise.all(answers.map((answer) => answer.text()));
       expect(answers.map((answer) => answer.status).sort()).toEqual([200, 402, 402]);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+describe("examples/seller-http's limit on payments", () => {
+  it("counts each client and all of them together per minute", () => {
+    let clock = 0;
+    const { admit } = paymentLimits({ perClient: 2, global: 3 }, () => clock);
+    expect([admit("a"), admit("a")]).toEqual([0, 0]);
+    expect(admit("a")).toBe(60);
+    expect(admit("b")).toBe(0);
+    expect(admit("c")).toBe(60);
+    clock = 60_000;
+    expect(admit("a")).toBe(0);
+  });
+
+  it("refuses payments over it before the facilitator is asked", async () => {
+    let verified = 0;
+    const server = createApp({
+      payTo: Keypair.random().publicKey(),
+      network: TESTNET,
+      price: "0.001",
+      limits: { perClient: 1, global: 10 },
+      facilitator: {
+        ...facilitatorFor(TESTNET),
+        verify: () => {
+          verified += 1;
+          return Promise.resolve({
+            isValid: false,
+            invalidReason: "invalid_exact_stellar_payload_malformed",
+          });
+        },
+      },
+    }).listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    try {
+      const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/quote?topic=craft`;
+      const required = decodePaymentRequiredHeader((await fetch(url)).headers.get("payment-required") ?? "");
+      const [accepted] = required.accepts;
+      if (accepted === undefined) throw new Error("no payment option");
+      const header = encodePaymentSignatureHeader({
+        x402Version: 2,
+        resource: required.resource,
+        accepted,
+        payload: { transaction: "AAAA" },
+      });
+      const pay = () => fetch(url, { headers: { "payment-signature": header } });
+      expect((await pay()).headers.get("retry-after")).toBeNull();
+      const limited = await pay();
+      expect(limited.status).toBe(402);
+      expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+      expect(verified).toBe(1);
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }

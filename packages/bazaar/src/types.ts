@@ -194,6 +194,11 @@ export interface OriginCheck {
    */
   readonly proposedOwners?: readonly string[];
   /**
+   * The URL each of them paid, by payTo. A listing its origin never confirmed is weighed for a claimant
+   * at that URL too: its own example may be a path no payment is asked at.
+   */
+  readonly claimUrls?: Readonly<Record<string, string>>;
+  /**
    * The payment option of the settlement that requested the check. An MCP tool whose content its
    * origin never confirmed is published only if its origin offers this option.
    */
@@ -229,6 +234,8 @@ export interface CheckCandidate {
   readonly settled?: SettledOption;
   /** For an MCP tool, the unpaid call the settlement proposed. */
   readonly probe?: ToolCallProposal;
+  /** Who paid it: no payer's payments take the places of the others' (see `mergeCandidates`). */
+  readonly payer?: string;
   /**
    * How an earlier run of the open check found it: `refused` when its answer (for an MCP tool, its
    * proposed call's) did not list the listing, and it is not asked again; `failed` when that answer

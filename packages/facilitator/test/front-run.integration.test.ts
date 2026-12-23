@@ -337,7 +337,8 @@ describe.skipIf(!available)("front-running reconciliation for exact payments", (
     });
 
     it("refuses an authorization consumed before the request was claimed", async () => {
-      const late = { ...record(), createdAt: Date.now() + 60_000 };
+      // Past the margin allowed for clocks that disagree.
+      const late = { ...record(), createdAt: Date.now() + 600_000 };
       expect(await findThirdPartySettlement(net.server, late, net.passphrase)).toEqual({
         found: false,
         miss: "consumed_before_request",

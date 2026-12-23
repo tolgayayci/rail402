@@ -14,6 +14,7 @@ import {
   sameRequest,
   type Claim,
   type ClaimDetails,
+  type ClaimLimit,
   type FinalState,
   type Finished,
   type FinishDetails,
@@ -49,84 +50,77 @@ export class PostgresSettlementLedger implements SettlementLedger {
     const expiry = sql<Date>`now() + make_interval(secs => ${ttlMs / 1000})`;
     const caller = details.caller ?? PUBLIC_CALLER;
     const reserve = details.reserveFeeStroops ?? 0n;
+    const limits = details.limits ?? [];
     return this.db.transaction().execute(async (trx) => {
-      const limits = details.limits ?? [];
       if (limits.length > 0) {
         // Admissions on one network take turns, so the committed fees each one reads include every
         // claim admitted before it, on any replica: the check and the insert are one step.
         await sql`SELECT pg_advisory_xact_lock(${BUDGET_LOCK_ID}, hashtext(${key.network}))`.execute(trx);
-        const held = await trx
+      }
+      /** Every new claim meets the limits, a stale one taken over (`taken`) without what it held. */
+      const admit = async (taken?: string) => {
+        for (const limit of limits) {
+          const committed = await committedIn(trx, key.network, limit.since, limit, caller, taken);
+          if (committed + reserve > limit.capStroops) throw new ClaimRefusedError(limit);
+        }
+      };
+      const claimed = {
+        caller,
+        service_fee_usd: details.serviceFeeUsd ?? "0",
+        reserved_fee_stroops: reserve > 0n ? reserve.toString() : null,
+        settle_attempt: details.attempt ?? null,
+        resource_hash: details.resourceHash ?? null,
+        owner,
+        claim_expires_at: expiry,
+      };
+      for (let attempt = 0; attempt < CLAIM_ATTEMPTS; attempt++) {
+        // Locked, so the claim that holds the key cannot be abandoned between this read and the answer.
+        const existing = await trx
           .selectFrom("settlements")
-          .select("id")
+          .selectAll()
+          .select(sql<boolean>`claim_expires_at <= now()`.as("stale"))
           .where("network", "=", key.network)
           .where("payer", "=", key.payer)
           .where("nonce", "=", key.nonce)
+          .forUpdate()
           .executeTakeFirst();
-        if (held === undefined) {
-          for (const limit of limits) {
-            const committed = await committedIn(
-              trx,
-              key.network,
-              limit.since,
-              limit.scope === "caller" ? caller : undefined,
-            );
-            if (committed + reserve > limit.capStroops) throw new ClaimRefusedError(limit);
-          }
+        if (existing !== undefined) {
+          const record = toRecord(existing);
+          if (!sameRequest(record, fingerprint)) return { kind: "conflict", record };
+          if (existing.state !== "claimed" || !existing.stale) return { kind: "existing", record };
+          // The request that takes a stale claim over is the one that settles it: its attempt id, or
+          // none, is what repeats echo, never that of the request that gave up, and its caller pays.
+          await admit(existing.id);
+          const taken = await trx
+            .updateTable("settlements")
+            .set({ ...claimed, created_at: sql<Date>`now()`, updated_at: sql<Date>`now()` })
+            .where("id", "=", existing.id)
+            .returningAll()
+            .executeTakeFirstOrThrow();
+          return { kind: "claimed", record: toRecord(taken) };
         }
+        await admit();
+        const inserted = await trx
+          .insertInto("settlements")
+          .values({
+            ...claimed,
+            id: randomUUID(),
+            network: key.network,
+            payer: key.payer,
+            nonce: key.nonce,
+            payload_hash: fingerprint.payloadHash,
+            request_hash: fingerprint.requestHash,
+            scheme: details.scheme ?? DEFAULT_SCHEME,
+            amount: details.amount ?? null,
+            state: "claimed",
+          })
+          .onConflict((conflict) => conflict.columns(["network", "payer", "nonce"]).doNothing())
+          .returningAll()
+          .executeTakeFirst();
+        if (inserted !== undefined) return { kind: "claimed", record: toRecord(inserted) };
+        // Another claim of the same key committed meanwhile: answer from it.
       }
-      const inserted = await trx
-        .insertInto("settlements")
-        .values({
-          id: randomUUID(),
-          network: key.network,
-          payer: key.payer,
-          nonce: key.nonce,
-          payload_hash: fingerprint.payloadHash,
-          request_hash: fingerprint.requestHash,
-          scheme: details.scheme ?? DEFAULT_SCHEME,
-          amount: details.amount ?? null,
-          caller,
-          service_fee_usd: details.serviceFeeUsd ?? "0",
-          reserved_fee_stroops: reserve > 0n ? reserve.toString() : null,
-          // Written only when there is one: a claim without an id needs no column added since.
-          ...(details.attempt === undefined ? {} : { settle_attempt: details.attempt }),
-          state: "claimed",
-          owner,
-          claim_expires_at: expiry,
-        })
-        .onConflict((conflict) => conflict.columns(["network", "payer", "nonce"]).doNothing())
-        .returningAll()
-        .executeTakeFirst();
-      if (inserted !== undefined) return { kind: "claimed", record: toRecord(inserted) };
-
-      const existing = await trx
-        .selectFrom("settlements")
-        .selectAll()
-        .select(sql<boolean>`claim_expires_at <= now()`.as("stale"))
-        .where("network", "=", key.network)
-        .where("payer", "=", key.payer)
-        .where("nonce", "=", key.nonce)
-        .forUpdate()
-        .executeTakeFirstOrThrow();
-      if (!sameRequest(toRecord(existing), fingerprint))
-        return { kind: "conflict", record: toRecord(existing) };
-      if (existing.state !== "claimed" || !existing.stale)
-        return { kind: "existing", record: toRecord(existing) };
-
-      // The request that takes a stale claim over is the one that settles it: its attempt id, or none,
-      // is what repeats echo, never that of the request that gave up.
-      const taken = await trx
-        .updateTable("settlements")
-        .set({
-          owner,
-          claim_expires_at: expiry,
-          settle_attempt: details.attempt ?? null,
-          updated_at: sql`now()`,
-        })
-        .where("id", "=", existing.id)
-        .returningAll()
-        .executeTakeFirstOrThrow();
-      return { kind: "claimed", record: toRecord(taken) };
+      throw new Error("the settlement key kept changing hands; retry the claim");
     });
   }
 
@@ -182,6 +176,16 @@ export class PostgresSettlementLedger implements SettlementLedger {
     return result.numUpdatedRows === 1n;
   }
 
+  async recordPayerFailure(id: string): Promise<void> {
+    // Like sends, it leaves updated_at alone: that times the reconciler's idle window.
+    await this.db
+      .updateTable("settlements")
+      .set({ payer_failed: true })
+      .where("id", "=", id)
+      .where("payer_failed", "=", false)
+      .execute();
+  }
+
   async oweSuccess(id: string): Promise<void> {
     // Like sends, it leaves updated_at alone: that times the reconciler's idle window.
     await this.db.updateTable("settlements").set({ success_owed: true }).where("id", "=", id).execute();
@@ -211,6 +215,7 @@ export class PostgresSettlementLedger implements SettlementLedger {
         response: JSON.stringify(response),
         settled_by: details.settledBy ?? "rail402",
         fee_charged_stroops: details.feeChargedStroops?.toString() ?? null,
+        ...(details.payerFailed === true ? { payer_failed: true } : {}),
         updated_at: sql`now()`,
       })
       .where("id", "=", id);
@@ -264,7 +269,13 @@ export class PostgresSettlementLedger implements SettlementLedger {
   }
 
   async committedFeesSince(network: string, since: Date, caller?: string): Promise<bigint> {
-    return committedIn(this.db, network, since, caller);
+    return committedIn(
+      this.db,
+      network,
+      since,
+      { scope: caller === undefined ? "network" : "caller" },
+      caller,
+    );
   }
 
   async usageSince(caller: string | undefined, since: Date, until?: Date): Promise<CallerUsage[]> {
@@ -302,12 +313,37 @@ export class PostgresSettlementLedger implements SettlementLedger {
       .select(sql<string>`count(*)`.as("count"))
       .where("network", "=", network)
       .where("payer", "=", payer)
-      .where("state", "=", "failed")
-      // An included failure always charged a fee; a refused submission is finished with 0.
-      .where("fee_charged_stroops", ">", "0")
+      .where("payer_failed", "=", true)
       .where("updated_at", ">=", since)
       .executeTakeFirstOrThrow();
     return Number(row.count);
+  }
+
+  /**
+   * Removes the zeros settled off-chain before `before`, at most `limit` of them, and answers how many.
+   * Such a row is all that keeps its authorization used up, so `before` must lie well past the longest
+   * time one can stay valid.
+   */
+  async pruneOffchainZeros(before: Date, limit = 10_000): Promise<number> {
+    const result = await sql`
+      DELETE FROM settlements WHERE id IN (
+        SELECT id FROM settlements
+        WHERE state = 'succeeded' AND envelope_xdr IS NULL AND scheme = 'upto' AND amount = '0'
+          AND updated_at < ${before}
+        LIMIT ${limit})`.execute(this.db);
+    return Number(result.numAffectedRows ?? 0n);
+  }
+
+  /**
+   * Records `seconds` as a `maxTimeoutSeconds` the network accepts and answers the largest one ever
+   * recorded, for the hold after a restore (`UptoSetup.longestTimeoutSeconds`).
+   */
+  async longestTimeout(network: string, seconds: number): Promise<number> {
+    const { rows } = await sql<{ seconds: number }>`
+      INSERT INTO longest_timeouts (network, seconds) VALUES (${network}, ${seconds})
+      ON CONFLICT (network) DO UPDATE SET seconds = greatest(longest_timeouts.seconds, excluded.seconds)
+      RETURNING seconds`.execute(this.db);
+    return rows[0]?.seconds ?? seconds;
   }
 
   /** For the newest row of settlement_rewinds, the ledger recorded for `network`, without recording one. */
@@ -379,7 +415,7 @@ export class PostgresSettlementLedger implements SettlementLedger {
       for (const limit of limits) {
         const committed =
           limit.scope === "network"
-            ? await committedIn(trx, network, limit.since, undefined)
+            ? await committedIn(trx, network, limit.since, { scope: "network" })
             : await spendIn(trx, network, limit.since, kind);
         if (committed + maxFeeStroops > limit.capStroops) throw new SpendRefusedError(limit, committed);
       }
@@ -420,8 +456,12 @@ export class PostgresSettlementLedger implements SettlementLedger {
 /** Lock namespace of fee admissions (with the network's hash as the second key). */
 const BUDGET_LOCK_ID = 402_402_002;
 
+/** Times a claim looks its key up again after another claim of it committed or was dropped meanwhile. */
+const CLAIM_ATTEMPTS = 5;
+
 /**
- * Fees committed on `network` since `since`; with `caller`, only that caller's settlements. A claim
+ * Fees committed on `network` since `since` in the scope of `limit` (for `caller`), without the
+ * settlement `except` when given. A claim
  * counts its reservation and an unfinished envelope its maximum fee. A finished settlement counts what
  * was charged when that is known, nothing when it expired (never included, so never charged), and its
  * maximum fee otherwise. A submission the network refused is finished with a charge of 0, so payloads
@@ -431,7 +471,9 @@ async function committedIn(
   db: Kysely<Database>,
   network: string,
   since: Date,
-  caller: string | undefined,
+  limit: Pick<ClaimLimit, "scope" | "group">,
+  caller: string = PUBLIC_CALLER,
+  except?: string,
 ): Promise<bigint> {
   let query = db
     .selectFrom("settlements")
@@ -445,11 +487,13 @@ async function committedIn(
     )
     .where("network", "=", network)
     .where("created_at", ">=", since);
-  if (caller !== undefined) query = query.where("caller", "=", caller);
+  if (limit.scope === "caller") query = query.where("caller", "=", caller);
+  if (limit.scope === "group") query = query.where(sql<boolean>`starts_with(caller, ${limit.group ?? ""})`);
+  if (except !== undefined) query = query.where("id", "<>", except);
   const row = await query.executeTakeFirstOrThrow();
   const settlements = BigInt(row.total ?? "0");
   // What the sponsor paid outside settlements counts toward the network, not toward any caller.
-  return caller === undefined ? settlements + (await spendIn(db, network, since)) : settlements;
+  return limit.scope === "network" ? settlements + (await spendIn(db, network, since)) : settlements;
 }
 
 async function spendIn(db: Kysely<Database>, network: string, since: Date, kind?: string): Promise<bigint> {
@@ -489,6 +533,7 @@ function toRecord(row: Selectable<SettlementsTable>): SettlementRecord {
     ...(row.settled_by === null ? {} : { settledBy: row.settled_by }),
     ...(row.broadcast_accepted === null ? {} : { broadcastAccepted: row.broadcast_accepted }),
     sendsInFlight: row.sends_in_flight,
+    ...(row.resource_hash === null ? {} : { resourceHash: row.resource_hash }),
     ...(row.settle_attempt === null ? {} : { attempt: row.settle_attempt }),
     ...(row.channel_released ? { channelReleased: true } : {}),
   };

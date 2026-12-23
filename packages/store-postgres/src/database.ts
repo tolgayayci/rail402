@@ -36,6 +36,8 @@ export interface SettlementsTable {
   settle_attempt: ColumnType<string | null, string | null | undefined, string | null>;
   channel_released: ColumnType<boolean, boolean | undefined, boolean>;
   success_owed: ColumnType<boolean, boolean | undefined, boolean>;
+  payer_failed: ColumnType<boolean, boolean | undefined, boolean>;
+  resource_hash: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: ColumnType<Date, Date | string | undefined, Date | string>;
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
@@ -49,6 +51,8 @@ export interface ChannelsTable {
   quarantined_until: Timestamp | null;
   conflict_streak: ColumnType<number, number | undefined, number>;
   quarantine_sequence: string | null;
+  lease_id: string | null;
+  lease_caller: string | null;
 }
 
 type Json<T> = ColumnType<T, string, string>;
@@ -123,6 +127,7 @@ export interface OriginChecksTable {
   reason: "created" | "changed" | "owner_conflict";
   url: string;
   proposed_owners: ColumnType<string[], string[] | undefined, string[]>;
+  claim_urls: ColumnType<Record<string, string>, string | undefined, string>;
   settled_option: ColumnType<SettledOption | null, string | null | undefined, string | null>;
   probe: ColumnType<ToolCallProposal | null, string | null | undefined, string | null>;
   candidates: ColumnType<CheckCandidate[], string | undefined, string>;
@@ -204,6 +209,7 @@ export interface Database {
   listing_observations: ListingObservationsTable;
   origin_checks: OriginChecksTable;
   catalog_outbox: CatalogOutboxTable;
+  retired_transactions: { transaction: string; retired_at: ColumnType<Date, never, never> };
   catalog_state: CatalogStateTable;
 }
 

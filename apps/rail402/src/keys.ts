@@ -59,7 +59,8 @@ async function issued(command: string | undefined, who: string | undefined): Pro
       const changed = await store.setRevoked(who, command === "revoke");
       if (!changed) throw new UsageError(`no issued key for "${who}"`);
       process.stdout.write(
-        `${JSON.stringify({ ok: true, [command === "revoke" ? "revoked" : "restored"]: who })}\n`,
+        // Restoring lets the account sign in for a new key; the revoked one stays dead.
+        `${JSON.stringify(command === "revoke" ? { ok: true, revoked: who } : { ok: true, restored: who, next: "the account signs in again for a new key" })}\n`,
       );
       return;
     }

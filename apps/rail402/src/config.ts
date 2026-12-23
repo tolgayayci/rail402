@@ -16,7 +16,8 @@ import { UPTO_DEPLOYMENTS, minTimeoutSecondsFor, type ZeroSettlementMode } from 
 import { ConfigError } from "./config-error.ts";
 import { resolveSecret, sponsorSeedFrom } from "./secrets.ts";
 import {
-  parseAccessKeys,
+  parseAccessKeyFile,
+  type IssuedKeysMode,
   readAccessKeyFile,
   xlmToStroops,
   type AccessKeyRecord,
@@ -84,6 +85,8 @@ export interface Config {
     readonly keysSource: "API_KEYS_FILE" | "API_KEYS_DIR";
     /** The keys of `keysFile` as read at startup. */
     readonly keys: readonly AccessKeyRecord[];
+    /** The key file's `issuedKeys` switch, when there is a file. */
+    readonly issuedKeys?: IssuedKeysMode;
     readonly rules: AccessKeyRules;
     /** Discovery requests per minute of a `discovery-internal` key whose record sets none. */
     readonly discoveryInternalPerMinute: number;
@@ -338,6 +341,7 @@ const baseSchema = z.object({
   KEY_SIGNUP_NETWORK: z.string().default(PUBNET),
   KEY_SIGNUP_REQUESTS_PER_MINUTE: int(1, 100_000).default(60),
   KEY_SIGNUP_SPONSOR_BUDGET_XLM_PER_HOUR: z.string().default("0.5"),
+  KEY_SIGNUP_TOTAL_SPONSOR_BUDGET_XLM_PER_HOUR: z.string().optional(),
   KEY_SIGNUP_DAYS: int(1, 3_650).default(90),
   KEY_SIGNUP_PER_HOUR: int(1, 100_000).default(30),
   KEY_SIGNUP_REISSUE_MINUTES: int(0, 525_600).default(60),
@@ -498,10 +502,11 @@ export function loadConfig(environment: Readonly<Record<string, string | undefin
     max: base.ACCESS_KEYS_MAX,
   };
   const { path: keysFile, source: keysSource } = accessKeysPath(base.API_KEYS_FILE, base.API_KEYS_DIR);
-  const keys =
+  const keyFile =
     keysFile === undefined
-      ? []
-      : parseAccessKeys(readAccessKeyFile(keysFile, keysSource).text, rules, keysSource);
+      ? undefined
+      : parseAccessKeyFile(readAccessKeyFile(keysFile, keysSource).text, rules, keysSource);
+  const keys = keyFile?.records ?? [];
   const keyNetworks = (network: string) =>
     apiKeyHashes.size + keys.filter((key) => key.networks.includes(network as StellarNetwork)).length;
 
@@ -555,12 +560,13 @@ export function loadConfig(environment: Readonly<Record<string, string | undefin
       rateLimitPerMinute: base.RATE_LIMIT_PER_MINUTE,
       trustedProxyHops: base.TRUSTED_PROXY_HOPS,
     },
-    keySignup: keySignupConfig(base, networks),
+    keySignup: keySignupConfig(base, networks, networkConfigs),
     auth: {
       apiKeyHashes,
       keysFile,
       keysSource,
       keys,
+      ...(keyFile === undefined ? {} : { issuedKeys: keyFile.issuedKeys }),
       rules,
       discoveryInternalPerMinute: base.DISCOVERY_INTERNAL_REQUESTS_PER_MINUTE,
     },
@@ -988,7 +994,10 @@ function withSecrets(env: Readonly<Record<string, string | undefined>>): Record<
     "KEY_SIGNUP_GITHUB_CLIENT_SECRET",
     resolveSecret(env, { name: "KEY_SIGNUP_GITHUB_CLIENT_SECRET", fileOnly: pubnet, options: privateFile }),
   );
-  put("OTLP_METRICS_TOKEN", resolveSecret(env, { name: "OTLP_METRICS_TOKEN", fileOnly: false }));
+  put(
+    "OTLP_METRICS_TOKEN",
+    resolveSecret(env, { name: "OTLP_METRICS_TOKEN", fileOnly: false, options: privateFile }),
+  );
   put(
     "SEARCH_CURSOR_SECRET",
     resolveSecret(env, { name: "SEARCH_CURSOR_SECRET", fileOnly: pubnet, options: privateFile }),
@@ -999,7 +1008,10 @@ function withSecrets(env: Readonly<Record<string, string | undefined>>): Record<
     // A provider list may embed keys in its URLs, so it may come from a file too. On pubnet a URL
     // that visibly carries credentials (user info, a query or a fragment) must come from the file.
     if (network === PUBNET) refuseCredentialsInEnv(env);
-    put(`${prefix}RPC_URLS`, resolveSecret(env, { name: `${prefix}RPC_URLS`, fileOnly: false }));
+    put(
+      `${prefix}RPC_URLS`,
+      resolveSecret(env, { name: `${prefix}RPC_URLS`, fileOnly: false, options: privateFile }),
+    );
     const previous = `${prefix}PREVIOUS_SPONSOR_SECRET`;
     put(
       previous,
@@ -1035,8 +1047,13 @@ export interface KeySignupConfig {
   readonly network: StellarNetwork;
   readonly requestsPerMinute: number;
   readonly sponsorBudgetStroopsPerHour: bigint;
+  /**
+   * Fees all issued keys together may commit per hour on `network`, below its own budget, so keys anyone
+   * can sign up for never use up what the operator's keys need; undefined when the network has no budget.
+   */
+  readonly totalSponsorBudgetStroopsPerHour?: bigint;
   readonly lifetimeDays: number;
-  /** New keys per hour across the service. */
+  /** Accounts issued their first key per hour across the service. */
   readonly perHour: number;
   /** Shortest time between two keys of one account, in seconds. */
   readonly reissueSeconds: number;
@@ -1047,6 +1064,7 @@ export interface KeySignupConfig {
 function keySignupConfig(
   base: z.infer<typeof baseSchema>,
   networks: readonly string[],
+  configs: readonly NetworkConfig[],
 ): KeySignupConfig | undefined {
   if (base.KEY_SIGNUP === "off") return undefined;
   const fail = (message: string): never => {
@@ -1073,6 +1091,21 @@ function keySignupConfig(
     fail(`KEY_SIGNUP_CALLBACK_URL's host must be listed in PUBLIC_HOSTS for ${network}`);
   if (base.KEY_SIGNUP_DAYS > base.ACCESS_KEY_MAX_LIFETIME_DAYS)
     fail("KEY_SIGNUP_DAYS exceeds ACCESS_KEY_MAX_LIFETIME_DAYS");
+  const networkBudget = configs.find((config) => config.network === network)?.maxSponsorSpendPerHourStroops;
+  const total =
+    base.KEY_SIGNUP_TOTAL_SPONSOR_BUDGET_XLM_PER_HOUR === undefined
+      ? networkBudget === undefined
+        ? undefined
+        : networkBudget / 2n
+      : xlmToStroops(
+          base.KEY_SIGNUP_TOTAL_SPONSOR_BUDGET_XLM_PER_HOUR,
+          "KEY_SIGNUP_TOTAL_SPONSOR_BUDGET_XLM_PER_HOUR",
+          "config_key_signup_invalid",
+        );
+  if (total !== undefined && networkBudget !== undefined && total >= networkBudget)
+    fail(
+      "KEY_SIGNUP_TOTAL_SPONSOR_BUDGET_XLM_PER_HOUR must be below the network's MAX_SPONSOR_SPEND_XLM_PER_HOUR, so the operator's own keys keep a share",
+    );
   return {
     provider: "github",
     clientId,
@@ -1085,6 +1118,7 @@ function keySignupConfig(
       "KEY_SIGNUP_SPONSOR_BUDGET_XLM_PER_HOUR",
       "config_key_signup_invalid",
     ),
+    ...(total === undefined ? {} : { totalSponsorBudgetStroopsPerHour: total }),
     lifetimeDays: base.KEY_SIGNUP_DAYS,
     perHour: base.KEY_SIGNUP_PER_HOUR,
     reissueSeconds: base.KEY_SIGNUP_REISSUE_MINUTES * 60,
@@ -1246,8 +1280,9 @@ function rpcProviders(
     const alias = at > 0 && !entry.slice(0, at).includes(":") ? entry.slice(0, at) : `rpc${String(index)}`;
     const url = at > 0 && !entry.slice(0, at).includes(":") ? entry.slice(at + 1) : entry;
     if (!RPC_ALIAS.test(alias)) {
+      // What stands before the "=" is not echoed either: in a malformed entry it can be part of a URL.
       throw new ConfigError(
-        `${prefix}RPC_URLS: alias "${alias}" must be 1 to 16 lower-case letters, digits or dashes`,
+        `${prefix}RPC_URLS: the alias of entry ${String(index + 1)} must be 1 to 16 lower-case letters, digits or dashes`,
       );
     }
     try {

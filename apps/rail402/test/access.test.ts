@@ -293,6 +293,18 @@ describe("reloading the key file", () => {
     expect(keys.reload()).toBe(false); // already in force
   });
 
+  it("reads a file again once its permissions are put right", () => {
+    const path = secretFile(keyFile([record(pubnetKey, "acme-prod-1")]), 0o600);
+    const loaded = parseAccessKeys(keyFile([record(pubnetKey, "acme-prod-1")]), rules);
+    chmodSync(path, 0o620);
+    const keys = new AccessKeys(loaded, { path, rules });
+    expect(keys.reload()).toBe(false);
+    expect(keys.status().reloadError).toMatch(/writable by its group/);
+    chmodSync(path, 0o600);
+    expect(keys.reload()).toBe(true);
+    expect(keys.status().reloadError).toBeNull();
+  });
+
   it("reports no digest for a file it could not apply at start, and reports the file on the first reload", () => {
     const directory = mkdtempSync(join(tmpdir(), "rail402-keys-"));
     const path = join(directory, "keys.json");

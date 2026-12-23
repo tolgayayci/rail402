@@ -159,8 +159,11 @@ export interface CatalogTransaction {
    * `unverified`, the others otherwise.
    */
   countPublished(network: string, unverified: boolean): Promise<number>;
-  /** Listings an origin confirmed (trust other than `settled`) published on `network` now for `owner`. */
-  countPublishedBy(network: string, owner: string): Promise<number>;
+  /**
+   * Listings published on `network` now for `owner` whose resource is served from `origin`
+   * (`resourceOrigin`) and that it confirmed (trust other than `settled`).
+   */
+  countPublishedBy(network: string, owner: string, origin: string): Promise<number>;
   /** The reason recorded on the listing's latest version: why it was withdrawn, if that version did. */
   latestReason(listingId: string): Promise<QuarantineReason | undefined>;
   /** Inserts a new listing; the store assigns its `sequence`. */
@@ -171,7 +174,7 @@ export interface CatalogTransaction {
   remove(listingId: string): Promise<void>;
   /**
    * Requests an origin check. An `owner_conflict` request adds `proposedOwner` to the check's claimants
-   * (at most MAX_PROPOSED_OWNERS) and never resets the attempts, URL or payment of a check already
+   * (at most MAX_PROPOSED_OWNERS), with the URL it paid (`claimUrls`), and never resets the attempts, URL or payment of a check already
    * requested; a check whose claimants did not change is left as it is. The requests of settlements
    * that paid the owner (`created`, `changed`) add their URL, settled payment and proposed call to the
    * check's candidates (`mergeCandidates`), keeping its claimants and its retry count. Such a request
@@ -179,7 +182,8 @@ export interface CatalogTransaction {
    * a listing not yet published (its `requestId` then changes), keeping the time of its scheduled retry
    * (`early`); otherwise the check keeps its due time, claim and `requestId`, so a run in flight still
    * schedules its next attempt. Its `url`, `settled` and `probe` become the request's, except that a check weighing claims
-   * keeps its URL.
+   * keeps its URL. Answers whether the request is recorded: false only for a claim when the check already
+   * holds MAX_PROPOSED_OWNERS others.
    */
   requestOriginCheck(
     listingId: string,
@@ -188,8 +192,12 @@ export interface CatalogTransaction {
     proposedOwner?: string,
     settled?: SettledOption,
     probe?: ToolCallProposal,
-  ): Promise<void>;
+    payer?: string,
+  ): Promise<boolean>;
 }
+
+/** What `observedListing` answers for a settlement observed for a listing removed since. */
+export const RETIRED_LISTING = "retired";
 
 /**
  * The pattern of a resource URL's origin: its scheme and authority, everything before its path. A store
@@ -226,10 +234,11 @@ function candidateKey(candidate: CheckCandidate): string {
 
 /**
  * A check's candidates with `incoming` added at the end: one with the same path, payment and call
- * moves there, and how a run found it is cleared, so it is asked again. Each asset keeps its
- * `MAX_CHECK_CANDIDATES_PER_ASSET` largest payments, the earliest of equal ones leaving first, and the
- * check keeps its `MAX_CHECK_CANDIDATES` latest: a smaller payment never removes a larger one in its
- * asset, and payments in other assets made before a buyer's never remove it.
+ * moves there, and how a run found it is cleared, so it is asked again. An asset keeps
+ * `MAX_CHECK_CANDIDATES_PER_ASSET` payments and the check `MAX_CHECK_CANDIDATES`. Past either, one of the
+ * payer that holds the most places leaves, so no payer's payments push out another's: its smallest in the
+ * asset (the earliest of equal ones), or its earliest in the check. Among payers that hold equally many,
+ * a smaller payment never removes a larger one in its asset.
  */
 export function mergeCandidates(
   existing: readonly CheckCandidate[],
@@ -242,12 +251,25 @@ export function mergeCandidates(
   for (;;) {
     const same = merged.filter((candidate) => (candidate.settled?.asset ?? "") === asset);
     if (same.length <= MAX_CHECK_CANDIDATES_PER_ASSET) break;
-    const smallest = same.reduce((least, candidate) =>
+    const smallest = ofLargestPayers(same).reduce((least, candidate) =>
       candidatePaid(candidate) < candidatePaid(least) ? candidate : least,
     );
     merged.splice(merged.indexOf(smallest), 1);
   }
-  return merged.slice(-MAX_CHECK_CANDIDATES);
+  while (merged.length > MAX_CHECK_CANDIDATES) {
+    const [earliest] = ofLargestPayers(merged);
+    if (earliest === undefined) break;
+    merged.splice(merged.indexOf(earliest), 1);
+  }
+  return merged;
+}
+
+/** The candidates of the payers that hold the most places among `candidates`, in their order. */
+function ofLargestPayers(candidates: readonly CheckCandidate[]): CheckCandidate[] {
+  const places = new Map<string, number>();
+  for (const { payer = "" } of candidates) places.set(payer, (places.get(payer) ?? 0) + 1);
+  const most = Math.max(...places.values());
+  return candidates.filter(({ payer = "" }) => places.get(payer) === most);
 }
 
 /**
@@ -433,6 +455,7 @@ export interface CatalogStore {
    */
   enqueueSettlement(payment: SettledPayment, graceMs: number): Promise<void>;
   /** Claims up to `limit` queued settlements that are due, for `leaseMs`, oldest first. */
+  /** Networks take turns, so one network's backlog never holds up another's settlements. */
   claimSettlements(limit: number, leaseMs: number): Promise<QueuedSettlement[]>;
   /** Schedules another attempt of a queued settlement. */
   deferSettlement(transaction: string, delayMs: number): Promise<void>;

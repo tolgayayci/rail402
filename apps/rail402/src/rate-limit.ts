@@ -11,6 +11,8 @@ export interface ClientRateLimiter {
 export interface KeyedRateLimiter {
   /** Takes one request for `key` under `perMinute`. Returns 0 when allowed, else seconds to wait. */
   takeLimit(key: string, perMinute: number): number | Promise<number>;
+  /** Takes back one request `takeLimit` counted for `key` under `perMinute`, moments ago. */
+  giveBack?(key: string, perMinute: number): void | Promise<void>;
   sweep(): void | Promise<void>;
 }
 
@@ -34,6 +36,10 @@ export class LocalKeyedRateLimiter implements KeyedRateLimiter {
     let bucket = this.buckets.get(id);
     if (bucket === undefined) this.buckets.set(id, (bucket = new RateLimiter(perMinute, this.now)));
     return bucket.take(key);
+  }
+
+  giveBack(key: string, perMinute: number): void {
+    this.buckets.get(`${key}\u0000${String(perMinute)}`)?.giveBack(key);
   }
 
   sweep(): void {
@@ -77,6 +83,12 @@ export class RateLimiter implements ClientRateLimiter {
       return 0;
     }
     return Math.ceil((1 - bucket.tokens) / this.refillPerMs / 1_000);
+  }
+
+  /** Puts one token back that `take` took for `key`. */
+  giveBack(key: string): void {
+    const bucket = this.buckets.get(key);
+    if (bucket !== undefined) bucket.tokens = Math.min(this.capacity, bucket.tokens + 1);
   }
 
   /** Whether no bucket is held. */

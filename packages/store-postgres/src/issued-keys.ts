@@ -32,7 +32,7 @@ export interface IssueRequest {
 
 /** The limits issuing applies across replicas. */
 export interface IssueLimits {
-  /** New keys per hour across the service, replacements included. */
+  /** Accounts issued their first key per hour across the service; replacing a key never waits for it. */
   readonly perHour: number;
   /** Shortest time between two keys of one account, in seconds. */
   readonly reissueSeconds: number;
@@ -42,7 +42,7 @@ export type IssueOutcome =
   | { readonly kind: "issued"; readonly row: IssuedKeyRow }
   /** The account had a key issued too recently; it may ask again after `retryAfterSeconds`. */
   | { readonly kind: "too_soon"; readonly retryAfterSeconds: number }
-  /** The service issued `perHour` keys in the last hour. */
+  /** The service issued `perHour` first keys in the last hour. */
   | { readonly kind: "cap_reached" }
   /** The operator revoked the account's key; it is not issued another. */
   | { readonly kind: "revoked" };
@@ -89,7 +89,9 @@ export class PostgresIssuedKeys {
 
   /**
    * Issues a key to an account, replacing the one it has, unless the account is revoked, was issued a
-   * key less than `reissueSeconds` ago, or the service issued `perHour` keys in the last hour.
+   * key less than `reissueSeconds` ago, or it has none yet and the service issued `perHour` accounts their
+   * first one in the last hour. An account that holds a key can always replace it: other accounts must
+   * not be able to keep a leaked key in use.
    */
   async issue(request: IssueRequest, limits: IssueLimits): Promise<IssueOutcome> {
     return this.db.transaction().execute(async (trx) => {
@@ -107,12 +109,15 @@ export class PostgresIssuedKeys {
           retryAfterSeconds: Math.max(1, Math.ceil(limits.reissueSeconds - existing.age_seconds)),
         };
       }
-      const recent = await trx
-        .selectFrom("issued_access_keys")
-        .select((eb) => eb.fn.countAll<string>().as("count"))
-        .where("created_at", ">", sql<Date>`now() - interval '1 hour'`)
-        .executeTakeFirstOrThrow();
-      if (Number(recent.count) >= limits.perHour) return { kind: "cap_reached" };
+      if (existing === undefined) {
+        const recent = await trx
+          .selectFrom("issued_access_keys")
+          .select((eb) => eb.fn.countAll<string>().as("count"))
+          .where("created_at", ">", sql<Date>`now() - interval '1 hour'`)
+          .where("issued_count", "=", 1)
+          .executeTakeFirstOrThrow();
+        if (Number(recent.count) >= limits.perHour) return { kind: "cap_reached" };
+      }
       const row = await trx
         .insertInto("issued_access_keys")
         .values({
@@ -144,12 +149,30 @@ export class PostgresIssuedKeys {
     });
   }
 
-  /** Revokes (or restores) an account's key by key id or GitHub login. Returns whether a row changed. */
+  /**
+   * Revokes an account's key, or lets the account sign in for a new one again (`revoked` false), by key
+   * id (`gh-` and digits) or GitHub login. Restoring never brings the revoked key back, which may be the
+   * leaked one: it expires at once. Returns whether a row changed.
+   */
   async setRevoked(who: string, revoked: boolean): Promise<boolean> {
     const result = await this.db
       .updateTable("issued_access_keys")
-      .set({ revoked })
-      .where((eb) => eb.or([eb("id", "=", who), eb(sql`lower(github_login)`, "=", who.toLowerCase())]))
+      .set({
+        revoked,
+        ...(revoked
+          ? {}
+          : {
+              expires_at: sql<Date>`CASE WHEN revoked
+                THEN greatest(created_at + interval '1 microsecond', least(expires_at, now()))
+                ELSE expires_at END`,
+            }),
+      })
+      // A login can look like another account's key id, so such a value only ever names the id.
+      .where((eb) =>
+        /^gh-\d+$/i.test(who)
+          ? eb("id", "=", who.toLowerCase())
+          : eb(sql`lower(github_login)`, "=", who.toLowerCase()),
+      )
       .executeTakeFirst();
     return result.numUpdatedRows > 0n;
   }

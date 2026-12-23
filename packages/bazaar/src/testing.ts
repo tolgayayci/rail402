@@ -232,6 +232,18 @@ export function catalogSuite(name: string, create: () => Promise<CatalogFixture>
       expect((await store.get(created?.listingId ?? ""))?.settlements).toBe(1);
     });
 
+    it("keeps a settlement used after its listing is removed", async () => {
+      const { catalog, store } = await setup();
+      const payTo = randomAddress();
+      const first = settledPayment({ url: uniqueUrl(), payTo });
+      const created = await catalog.record(first);
+      const listing = await store.get(created?.listingId ?? "");
+      if (listing === undefined) throw new Error("no listing");
+      await store.transaction(listing.identity, (tx) => tx.remove(listing.id));
+      const replay = settledPayment({ url: uniqueUrl(), payTo, transaction: first.transaction });
+      expect(await catalog.record(replay)).toMatchObject({ code: "bazaar_settlement_reused" });
+    });
+
     it("prices an upto listing at the cap the buyer signed, as the seller's own 402 offers it", async () => {
       const { catalog, store } = await setup();
       const payTo = randomAddress();
@@ -996,7 +1008,9 @@ export function catalogSuite(name: string, create: () => Promise<CatalogFixture>
     it("reports its background outcomes to an observer and counts listings by state", async () => {
       const outcomes: string[] = [];
       let factsFail = true;
+      let clock = Date.now();
       const { catalog, store } = await setup({
+        now: () => new Date(clock),
         outboxGraceMs: 0,
         observer: {
           outcome: (phase, status, code) => {
@@ -1037,6 +1051,9 @@ export function catalogSuite(name: string, create: () => Promise<CatalogFixture>
 
       await catalog.enrich();
       factsFail = false;
+      // Read again once it waited, not on the next round: other listings go first.
+      await catalog.enrich();
+      clock += 600_001;
       await catalog.enrich();
       expect(outcomes.splice(0)).toEqual([
         "enrich:processing:facts_unavailable",
@@ -1909,31 +1926,131 @@ export function catalogSuite(name: string, create: () => Promise<CatalogFixture>
         networks: { "stellar:testnet": { maxPublishedListingsPerOwner: 2 } },
       });
       const owner = randomAddress();
-      expect((await publish(catalog, { url: uniqueUrl(), payTo: owner }))?.code).toBe(
+      const host = new URL(uniqueUrl()).origin;
+      let route = 0;
+      const ownUrl = () => `${host}/route-${String(++route)}`;
+      // Any server can name any payTo: listings at other hosts take no place of the owner's own share.
+      for (let i = 0; i < 2; i++) await publish(catalog, { url: uniqueUrl(), payTo: owner });
+      expect((await publish(catalog, { url: ownUrl(), payTo: owner }))?.code).toBe(
         "awaiting_origin_verification",
       );
       // Two more are created pending while the owner has room; the first confirmed fills its share.
       const outcomes = [];
       for (let i = 0; i < 2; i++) {
-        const payment = settledPayment({ url: uniqueUrl(), payTo: owner });
+        const payment = settledPayment({ url: ownUrl(), payTo: owner });
         origin({ url: payment.payload.resource?.url, payTo: owner });
         outcomes.push(await catalog.record(payment));
       }
       await catalog.checkOrigins(1);
-      expect((await catalog.record(settledPayment({ url: uniqueUrl(), payTo: owner })))?.code).toBe(
+      expect((await catalog.record(settledPayment({ url: ownUrl(), payTo: owner })))?.code).toBe(
         "bazaar_catalog_full",
       );
       // Its origin confirms the other pending listing, but the owner's share is full: it is withdrawn.
       await catalog.checkOrigins(1);
       const published = (await store.published()).listings;
-      expect(published.filter((listing) => listing.owner === owner)).toHaveLength(2);
+      expect(published.filter((listing) => listing.owner === owner)).toHaveLength(4);
       expect((await store.versions(outcomes[1]?.listingId ?? "")).at(-1)).toMatchObject({
         state: "quarantined",
         reason: "catalog_full",
       });
       // Other sellers keep the network's room.
       expect((await publish(catalog, { url: uniqueUrl() }))?.code).toBe("awaiting_origin_verification");
-      expect((await store.published()).listings).toHaveLength(3);
+      expect((await store.published()).listings).toHaveLength(5);
+      // A listing its origin hands over counts against the share of the payTo it moves to.
+      const moved = ownUrl();
+      const id = (await publish(catalog, { url: moved }))?.listingId ?? "";
+      origin({ url: moved, payTo: owner });
+      await catalog.record(settledPayment({ url: moved, payTo: owner }));
+      await catalog.checkOrigins();
+      expect((await store.versions(id)).at(-1)).toMatchObject({
+        state: "quarantined",
+        reason: "catalog_full",
+      });
+    });
+
+    it("lets a seller claim a route template a stranger listed first at a path it never answers", async () => {
+      const { catalog, store } = await setup();
+      const seller = randomAddress();
+      const host = new URL(uniqueUrl()).origin;
+      const item = (id: string, payTo = seller) => ({
+        url: `${host}/items/${id}`,
+        payTo,
+        routeTemplate: "/items/:id",
+        pathParams: { id },
+      });
+      origin(item("7"));
+      origins.set(item("junk").url, { kind: "not_payment_required", status: 404 });
+      const planted = await catalog.record(settledPayment(item("junk", randomAddress())));
+      await catalog.checkOrigins();
+      // A buyer pays the seller at a path that sells.
+      await catalog.record(settledPayment(item("7")));
+      await catalog.checkOrigins();
+      expect(await store.get(planted?.listingId ?? "")).toMatchObject({
+        owner: seller,
+        state: "published",
+        content: { bazaar: { info: { input: { pathParams: { id: "7" } } } } },
+      });
+    });
+
+    it("keeps a buyer's path in an open check whatever one other payer pays", async () => {
+      const { catalog, store } = await setup();
+      const host = new URL(uniqueUrl()).origin;
+      const seller = randomAddress();
+      const item = (id: string, amount = "10000") => ({
+        url: `${host}/items/${id}`,
+        payTo: seller,
+        amount,
+        routeTemplate: "/items/:id",
+        pathParams: { id },
+      });
+      const buyer = randomAddress();
+      const stranger = randomAddress();
+      origins.set(item("7").url, { kind: "not_payment_required", status: 503 });
+      const id = (await catalog.record(settledPayment({ ...item("7"), payer: buyer })))?.listingId ?? "";
+      for (let i = 0; i < 9; i++) {
+        await catalog.record(settledPayment({ ...item(`junk-${String(i)}`, "20000"), payer: stranger }));
+      }
+      origin(item("7"));
+      await catalog.checkOrigins();
+      expect(await store.get(id)).toMatchObject({ owner: seller, state: "published" });
+    });
+
+    it("reads other listings' facts and a domain's claim when one token cannot be read", async () => {
+      const broken = randomContract();
+      const hostile = randomAddress();
+      const seller = randomAddress();
+      const boundUrl = uniqueUrl();
+      let bound = new URL(boundUrl).host;
+      let clock = Date.now();
+      const { catalog, store } = await setup({
+        now: () => new Date(clock),
+        assets: {
+          describe: (_network, asset) =>
+            asset === broken
+              ? Promise.reject(new Error("unreadable"))
+              : Promise.resolve({ symbol: "USDC", name: "USDC", decimals: 7 }),
+          receivable: () => Promise.resolve(true),
+        },
+        stellarToml: (host) => Promise.resolve({ ok: true, accounts: host === bound ? [seller] : [] }),
+        homeDomain: (_network, account) =>
+          account === hostile
+            ? Promise.reject(new Error("unreadable"))
+            : Promise.resolve(account === seller ? bound : undefined),
+      });
+      const blocked = (await publish(catalog, { url: uniqueUrl(), payTo: hostile }))?.listingId ?? "";
+      const token =
+        (await publish(catalog, { url: boundUrl, payTo: seller, asset: broken }))?.listingId ?? "";
+      const other = (await publish(catalog, { url: uniqueUrl() }))?.listingId ?? "";
+      for (let round = 0; round < 3; round++) await catalog.enrich(1);
+      expect((await store.get(blocked))?.facts).toBeUndefined();
+      expect(await store.get(token)).toMatchObject({ trust: "domain_verified" });
+      expect((await store.get(token))?.facts).toBeUndefined();
+      // The domain drops the claim: the token that cannot be read does not keep the trust.
+      bound = "";
+      clock += 600_001;
+      for (let round = 0; round < 3; round++) await catalog.enrich(1);
+      expect(await store.get(token)).toMatchObject({ trust: "origin_verified" });
+      expect((await store.get(other))?.facts).toMatchObject({ options: [{ symbol: "USDC" }] });
     });
 
     it("never lets tools no origin can confirm take the room listings an origin confirmed need", async () => {

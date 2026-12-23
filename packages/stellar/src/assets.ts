@@ -90,6 +90,9 @@ function nonNegative(value: bigint): bigint {
 
 /** Trustline flag: the issuer authorized the holder to hold and receive the asset. */
 const AUTHORIZED = 1;
+/** Longest token symbol and name read: a contract can answer anything, and listings publish both. */
+const MAX_SYMBOL_LENGTH = 32;
+const MAX_NAME_LENGTH = 100;
 const CLASSIC_NAME = /^([A-Za-z0-9]{1,12}):(G[A-Z2-7]{55})$/;
 
 /**
@@ -243,6 +246,7 @@ export class AssetDirectory {
     const classic = CLASSIC_NAME.exec(facts.name);
     if (classic === null) return undefined;
     const [, code = "", issuer = ""] = classic;
+    if (!StrKey.isValidEd25519PublicKey(issuer)) return undefined;
     const asset = new Asset(code, issuer);
     // A classic asset's contract address derives from the asset: a mismatch is not this SAC.
     return asset.contractId(this.passphrase) === contract ? asset : undefined;
@@ -254,8 +258,8 @@ export class AssetDirectory {
       this.call(contract, "name"),
       this.call(contract, "decimals"),
     ]);
-    if (typeof symbol !== "string" || typeof name !== "string" || typeof decimals !== "number")
-      return undefined;
+    if (!printable(symbol, MAX_SYMBOL_LENGTH) || !printable(name, MAX_NAME_LENGTH)) return undefined;
+    if (typeof decimals !== "number") return undefined;
     return { symbol, name, decimals };
   }
 
@@ -300,6 +304,11 @@ export class AssetDirectory {
     const { entries } = await this.server.getLedgerEntries(key);
     return entries[0]?.val;
   }
+}
+
+/** Whether a token's own text is one a listing may publish: within `limit`, no control characters. */
+function printable(text: unknown, limit: number): text is string {
+  return typeof text === "string" && text.length <= limit && !/\p{Cc}/u.test(text);
 }
 
 type ProbeAnswer =

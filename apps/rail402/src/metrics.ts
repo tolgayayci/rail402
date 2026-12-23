@@ -502,6 +502,12 @@ export class Metrics {
     registers: [this.registry],
   });
 
+  readonly accessKeysReloadFailed = new Gauge({
+    name: "rail402_access_keys_reload_failed",
+    help: "1 while the access-key file on disk is refused and the previous keys stay in force, 0 otherwise.",
+    registers: [this.registry],
+  });
+
   /** Counts a network's leased channels with `read` at every `refreshChannelsInUse`. */
   readChannelsInUse(network: string, read: () => Promise<number>): void {
     this.channelReaders.set(network, read);
@@ -548,6 +554,7 @@ export class Metrics {
       this.rateLimiterFailures.inc({ scope }, 0);
     }
     this.accessKeysReloadFailures.inc(0);
+    this.accessKeysReloadFailed.set(0);
     for (const reason of RESET_REASONS) this.connectionsReset.inc({ reason }, 0);
     for (const method of ["hybrid", "lexical", "filter"]) {
       for (const partial of ["false", "true"]) this.searchDuration.zero({ method, partial });

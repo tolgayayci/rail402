@@ -781,6 +781,8 @@ describe("SearchService", () => {
     expect(await ask("maps")).toBe("computed");
     expect(embedded).toEqual(["weather", "maps", "tides", "maps"]);
     expect(service.isQueryCached("on testnet")).toBe(true);
+    // A query too long to be searched is never taken for a cheap one.
+    expect(service.isQueryCached("on testnet ".repeat(200))).toBe(false);
   });
 
   it("answers lexical-only once the embedder is at its concurrency cap", async () => {

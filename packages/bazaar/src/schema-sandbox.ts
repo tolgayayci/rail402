@@ -45,7 +45,14 @@ export class SchemaSandbox {
   private readonly maxDepth: number;
   private worker: { readonly thread: Worker; readonly ready: Promise<boolean> } | undefined;
   private nextId = 0;
-  private readonly pending = new Map<number, (result: SchemaTaskResult) => void>();
+  private readonly pending = new Map<
+    number,
+    {
+      readonly thread: Worker;
+      readonly settle: (result: SchemaTaskResult) => void;
+      readonly lost: () => void;
+    }
+  >();
   private queue: Promise<unknown> = Promise.resolve();
   private queued = 0;
   private readonly maxQueued: number;
@@ -142,7 +149,7 @@ export class SchemaSandbox {
     return undefined;
   }
 
-  private async run(schema: unknown, info: unknown): Promise<SchemaVerdict> {
+  private async run(schema: unknown, info: unknown, again = false): Promise<SchemaVerdict> {
     const worker = this.ensureWorker();
     // The time budget starts once the validator is loaded: starting a worker is not the schema's cost.
     if (!(await worker.ready)) {
@@ -166,9 +173,22 @@ export class SchemaSandbox {
           reason: `Validation exceeded ${String(this.timeoutMs)} ms.`,
         });
       }, this.timeoutMs);
-      this.pending.set(id, (result) => {
-        clearTimeout(timer);
-        resolve(result.ok ? { ok: true } : { ok: false, code: result.code, reason: result.reason });
+      this.pending.set(id, {
+        thread: worker.thread,
+        settle: (result) => {
+          clearTimeout(timer);
+          resolve(result.ok ? { ok: true } : { ok: false, code: result.code, reason: result.reason });
+        },
+        // The worker ended by itself, which an earlier schema may have caused: this one is judged on a
+        // worker of its own, and only one that ends that too is refused.
+        lost: () => {
+          clearTimeout(timer);
+          resolve(
+            again
+              ? { ok: false, code: "bazaar_schema_timeout", reason: "The schema stopped its validator." }
+              : this.run(schema, info, true),
+          );
+        },
       });
       const task: SchemaTask = { id, schema, info };
       worker.thread.postMessage(task);
@@ -197,14 +217,19 @@ export class SchemaSandbox {
         started(true);
         return;
       }
-      const settle = this.pending.get(result.id);
+      const task = this.pending.get(result.id);
       this.pending.delete(result.id);
-      settle?.(result);
+      task?.settle(result);
     });
     const failed = () => {
       clearTimeout(startup);
       started(false);
       if (this.worker?.thread === thread) this.worker = undefined;
+      for (const [id, task] of this.pending)
+        if (task.thread === thread) {
+          this.pending.delete(id);
+          task.lost();
+        }
     };
     thread.on("error", failed);
     thread.on("exit", failed);

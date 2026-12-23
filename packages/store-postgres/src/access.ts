@@ -66,6 +66,13 @@ export class PostgresRateLimiter {
     return Math.max(1, Math.ceil(left / 1_000));
   }
 
+  /** Takes back one request `takeLimit` counted for `key` in the current window. */
+  async giveBack(key: string): Promise<void> {
+    await sql`
+      UPDATE rate_limit_windows SET count = count - 1
+      WHERE key = ${key} AND window_start = date_trunc('minute', now()) AND count > 0`.execute(this.db);
+  }
+
   private rememberOverLimit(id: string, windowEnd: number): void {
     this.overLimit.set(id, windowEnd);
     if (this.overLimit.size < this.pruneAt) return;
@@ -102,6 +109,12 @@ export interface UsageRow {
   readonly requests: number;
   readonly settledAmount: string;
 }
+
+/** Counters one usage report returns at most. */
+export const USAGE_ROWS_MAX = 5_000;
+
+/** How long daily usage counters are kept: a year and a month, for a full year's invoices. */
+export const USAGE_KEPT_DAYS = 400;
 
 /** Daily usage counters per caller, the basis of metering and any per-settlement service fee. */
 export class PostgresUsageMeter {
@@ -166,6 +179,12 @@ export class PostgresUsageMeter {
     }));
   }
 
+  /** Drops the counters of days more than `days` ago. */
+  async prune(days: number = USAGE_KEPT_DAYS): Promise<void> {
+    await sql`DELETE FROM usage_daily WHERE day < current_date - ${days}::int`.execute(this.db);
+  }
+
+  /** The newest `USAGE_ROWS_MAX` counters of `subject`, of the last `days` days. */
   async usage(subject: string, days: number): Promise<UsageRow[]> {
     const rows = await this.db
       .selectFrom("usage_daily")
@@ -174,6 +193,7 @@ export class PostgresUsageMeter {
       .select(["network", "operation", "outcome", "asset", "requests", "settled_amount"])
       .where("subject", "=", subject)
       .where("day", ">=", sql<string>`current_date - ${days}::int`)
+      .limit(USAGE_ROWS_MAX)
       .orderBy("day", "desc")
       .orderBy("network")
       .orderBy("operation")

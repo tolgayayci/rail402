@@ -13,6 +13,8 @@ RUN pnpm install --frozen-lockfile --filter "@rail402.dev/mcp..."
 RUN pnpm --filter "@rail402.dev/mcp..." run build
 # A self-contained copy of the server with production dependencies only.
 RUN pnpm --filter @rail402.dev/mcp deploy --prod --legacy /out
+# The deploy resolves again: every package it installed must be the one the lockfile holds.
+RUN node tools/license-gate/src/deployed-lockfile.ts pnpm-lock.yaml /out
 
 FROM ${NODE_IMAGE} AS runtime
 ENV NODE_ENV=production \

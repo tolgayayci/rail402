@@ -489,6 +489,20 @@ describe("what a listing's other routes show of its settlements", () => {
     expect(testnet.versions[0]?.transaction).toEqual(expect.any(String));
   });
 
+  it("gives only the day of a settlement on a network that publishes usage counts only", async () => {
+    const { app, listings } = await usageCatalog(undefined, defaultUsageDetail);
+    const day = /T00:00:00\.000Z$/;
+    const detail = (await (await app.request(`/resources/${listings.pubnet}`)).json()) as DetailBody;
+    expect(detail.rail402.listings[0]?.lastSettled).toMatch(day);
+    const usage = (await (
+      await app.request(`/resources/${listings.pubnet}/usage?network=${PUBNET}`)
+    ).json()) as Record<string, string>;
+    expect(usage["firstObservedAt"]).toMatch(day);
+    expect(usage["lastObservedAt"]).toMatch(day);
+    const testnet = (await (await app.request(`/resources/${listings.listing}`)).json()) as DetailBody;
+    expect(testnet.rail402.listings[0]?.lastSettled).not.toMatch(day);
+  });
+
   it("dates no settlement of a withdrawn listing whose usage is private, while it is paid again", async () => {
     let clock = Date.now();
     const store = new MemoryCatalogStore(() => clock);

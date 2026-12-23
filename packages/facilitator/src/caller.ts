@@ -11,6 +11,11 @@ export interface CallerContext {
   /** Fees this caller's settlements may commit per hour on the network, in stroops; unset = no own cap. */
   readonly sponsorBudgetStroopsPerHour?: bigint;
   /**
+   * One hourly fee budget (stroops) for all callers whose subject starts with `callers`, this one
+   * included, beside each one's own: callers that are cheap to create share it. Unset = none.
+   */
+  readonly sharedBudget?: { readonly callers: string; readonly stroopsPerHour: bigint };
+  /**
    * The service fee in US dollars (a decimal string) each of this caller's settlements accrues,
    * recorded with the settlement so a later price change never reprices it; unset = none.
    */

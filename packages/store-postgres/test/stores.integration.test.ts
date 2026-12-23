@@ -162,6 +162,25 @@ describe("postgres: access control", () => {
     expect(await written(db, "ip-7")).toEqual([3]);
   });
 
+  it("gives a request back to the window it was counted in", async () => {
+    const limiter = new PostgresRateLimiter(await freshDatabase(), 10);
+    expect(await limiter.takeLimit("payer", 1)).toBe(0);
+    await limiter.giveBack("payer");
+    expect(await limiter.takeLimit("payer", 1)).toBe(0);
+    expect(await limiter.takeLimit("payer", 1)).toBeGreaterThan(0);
+  });
+
+  it("drops usage counters past their retention", async () => {
+    const db = await freshDatabase();
+    const meter = new PostgresUsageMeter(db);
+    const event = { subject: "key:old", network: "stellar:testnet", asset: "other", settledAmount: "0" };
+    await meter.record({ ...event, operation: "verify", outcome: "valid" });
+    await sql`UPDATE usage_daily SET day = current_date - 401 WHERE subject = 'key:old'`.execute(db);
+    await meter.record({ ...event, operation: "verify", outcome: "valid" });
+    await meter.prune();
+    expect(await meter.usage("key:old", 1_000)).toHaveLength(1);
+  });
+
   it("meters usage per subject and day", async () => {
     const db = await freshDatabase();
     const meter = new PostgresUsageMeter(db);
@@ -225,6 +244,15 @@ describe("postgres: keys issued through sign-in", () => {
     });
   });
 
+  it("lets an account replace its key while the hourly cap is reached", async () => {
+    const keys = new PostgresIssuedKeys(await freshDatabase());
+    const full = { perHour: 2, reissueSeconds: 0 };
+    await keys.issue(request("1"), full);
+    await keys.issue(request("2"), full);
+    expect(await keys.issue(request("3"), full)).toEqual({ kind: "cap_reached" });
+    expect(await keys.issue(request("1"), full)).toMatchObject({ kind: "issued", row: { issuedCount: 2 } });
+  });
+
   it("holds the cap across concurrent sign-ins", async () => {
     const keys = new PostgresIssuedKeys(await freshDatabase());
     const outcomes = await Promise.all(
@@ -245,6 +273,28 @@ describe("postgres: keys issued through sign-in", () => {
     expect(await keys.setRevoked("gh-1", false)).toBe(true);
     expect((await keys.issue(request("1"), open)).kind).toBe("issued");
     expect(await keys.setRevoked("nobody", true)).toBe(false);
+  });
+
+  it("never brings a revoked key back when the account is restored", async () => {
+    const keys = new PostgresIssuedKeys(await freshDatabase());
+    await keys.issue(request("1"), open);
+    await keys.setRevoked("gh-1", true);
+    await keys.setRevoked("gh-1", false);
+    expect(await keys.list()).toEqual([]);
+    expect((await keys.all())[0]?.revoked).toBe(false);
+    // Restoring an account that was never revoked leaves its key alone.
+    await keys.issue(request("2"), open);
+    await keys.setRevoked("gh-2", false);
+    expect((await keys.list()).map((row) => row.id)).toEqual(["gh-2"]);
+  });
+
+  it("takes a value shaped like a key id for the id only, never for another account's login", async () => {
+    const keys = new PostgresIssuedKeys(await freshDatabase());
+    await keys.issue(request("1"), open);
+    await keys.issue({ ...request("2"), githubLogin: "gh-1" }, open);
+    await keys.setRevoked("GH-1", true);
+    const revoked = (await keys.all()).filter((row) => row.revoked).map((row) => row.id);
+    expect(revoked).toEqual(["gh-1"]);
   });
 
   it("lists unexpired keys only, and lists every key for the operator", async () => {
@@ -459,12 +509,11 @@ describe("postgres: restores of the settlement ledger", () => {
       await rm(previous, { recursive: true, force: true });
     }
     const ledger = new PostgresSettlementLedger(db);
-    await ledger.claim(
-      { network: "stellar:pubnet", payer: "GPAYER", nonce: "1" },
-      { payloadHash: "p", requestHash: "r" },
-      "o",
-      60_000,
-      { scheme: "upto", amount: "0" },
+    // As the release before wrote it: today's ledger writes columns this schema does not have yet.
+    await sql`
+      INSERT INTO settlements (id, network, payer, nonce, payload_hash, request_hash, owner, scheme, amount, state, claim_expires_at)
+      VALUES (${randomUUID()}, 'stellar:pubnet', 'GPAYER', '1', 'p', 'r', 'o', 'upto', 0, 'claimed', now())`.execute(
+      db,
     );
     await migrate(db);
     const rewinds = await sql<{ reason: string }>`SELECT reason FROM settlement_rewinds`.execute(db);

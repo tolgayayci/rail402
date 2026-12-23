@@ -205,6 +205,51 @@ export function settlementLedgerSuite(name: string, create: () => Promise<Ledger
       expect((await ledger.claim(key, request("a"), "o2", 60_000, details)).kind).toBe("existing");
     });
 
+    it("holds a stale claim taken over to the limits, for the caller that takes it", async () => {
+      const { ledger } = await create();
+      const network = `test:takeover-${String(++sequence)}`;
+      const key = budgetKey(network);
+      const details = (caller: string, cap: bigint) => ({
+        caller,
+        serviceFeeUsd: caller === "key:b" ? "0.002" : "0.001",
+        resourceHash: caller,
+        reserveFeeStroops: 4_000n,
+        limits: [limit("caller", cap)],
+      });
+      const first = await ledger.claim(key, request("a"), "o", 1, details("key:a", 5_000n));
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      await expect(ledger.claim(key, request("a"), "o2", 1, details("key:b", 3_000n))).rejects.toBeInstanceOf(
+        ClaimRefusedError,
+      );
+      // What the stale claim itself held does not count against the one that replaces it.
+      const taken = await ledger.claim(key, request("a"), "o2", 60_000, details("key:b", 4_000n));
+      expect(taken).toMatchObject({
+        kind: "claimed",
+        record: { id: first.record.id, owner: "o2", caller: "key:b" },
+      });
+      expect(Number(taken.record.serviceFeeUsd)).toBe(0.002);
+      expect(taken.record.resourceHash).toBe("key:b");
+      expect(await ledger.committedFeesSince(network, hourAgo(), "key:a")).toBe(0n);
+      expect(await ledger.committedFeesSince(network, hourAgo(), "key:b")).toBe(4_000n);
+    });
+
+    it("holds a group of callers to one shared budget", async () => {
+      const { ledger } = await create();
+      const network = `test:group-${String(++sequence)}`;
+      const group = { ...limit("network", 5_000n), scope: "group" as const, group: "key:gh-" };
+      const claim = (caller: string, limits: readonly ClaimLimit[]) =>
+        ledger.claim(budgetKey(network), request(caller), "o", 60_000, {
+          caller,
+          reserveFeeStroops: 3_000n,
+          limits,
+        });
+      await claim("key:gh-1", [group]);
+      await claim("key:operator", []);
+      const refused = await claim("key:gh-2", [group]).catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(ClaimRefusedError);
+      expect((refused as ClaimRefusedError).limit.scope).toBe("group");
+    });
+
     it("never lets concurrent claims at the budget edge exceed the budget", async () => {
       const { ledger } = await create();
       const network = `test:edge-${String(++sequence)}`;
@@ -232,9 +277,28 @@ export function settlementLedgerSuite(name: string, create: () => Promise<Ledger
       const key = { ...budgetKey(network), payer: "GFAILING" };
       const { record } = await ledger.claim(key, request("f"), "o", 60_000);
       await ledger.recordEnvelope(record.id, "o", envelope(41));
+      // It counts as soon as it is seen, before the settlement finishes, and only once.
+      await ledger.recordPayerFailure?.(record.id);
+      if (ledger.recordPayerFailure !== undefined)
+        expect(await ledger.failuresSince?.(network, "GFAILING", hourAgo())).toBe(1);
       await ledger.finish(record.id, "failed", settleFailed({ code: "invalid_transaction_state", network }), {
         feeChargedStroops: 300n,
+        payerFailed: true,
       });
+      // A failure the payer did not cause never counts.
+      const other = await ledger.claim(
+        { ...budgetKey(network), payer: "GFAILING" },
+        request("g"),
+        "o",
+        60_000,
+      );
+      await ledger.recordEnvelope(other.record.id, "o", envelope(42));
+      await ledger.finish(
+        other.record.id,
+        "failed",
+        settleFailed({ code: "invalid_exact_stellar_payload_recipient_trustline_missing", network }),
+        { feeChargedStroops: 300n },
+      );
       expect(await ledger.failuresSince?.(network, "GFAILING", hourAgo())).toBe(1);
       expect(await ledger.failuresSince?.(network, "GOTHER", hourAgo())).toBe(0);
       expect(await ledger.failuresSince?.(network, "GFAILING", new Date(Date.now() + 60_000))).toBe(0);
@@ -660,6 +724,34 @@ export function channelPoolSuite(
       const waiting = pool.acquire(5_000);
       await pool.release("GONLY");
       expect(await waiting).toBe("GONLY");
+    });
+
+    it("takes a channel back only from the lease that holds it", async () => {
+      const pool = await create(["GONLY"]);
+      expect(await pool.acquire(0, { id: "first" })).toBe("GONLY");
+      await pool.release("GONLY", "earlier");
+      await pool.quarantine("GONLY", 10, "42", "earlier");
+      expect(await pool.inUse()).toBe(1);
+      expect(await pool.acquire(50)).toBeUndefined();
+      await pool.release("GONLY", "first");
+      expect(await pool.acquire(0)).toBe("GONLY");
+      // A lease taken without an id is anyone's to give back.
+      await pool.release("GONLY", "first");
+      expect(await pool.inUse()).toBe(0);
+    });
+
+    it("leaves part of the pool to other callers, even under concurrency", async () => {
+      const pool = await create(Array.from({ length: 8 }, (_, i) => `GSHARE${String(i)}`));
+      const lease = (caller: string, i: number) => ({ id: `${caller}-${String(i)}`, caller });
+      const taken = await Promise.all(Array.from({ length: 10 }, (_, i) => pool.acquire(0, lease("a", i))));
+      const held = taken.filter((address) => address !== undefined);
+      expect(held).toHaveLength(6);
+      expect(await pool.acquire(0, lease("b", 0))).toBeDefined();
+      // A channel given back is the caller's to lease again.
+      const waiting = pool.acquire(5_000, lease("a", 10));
+      await pool.release(held[0] ?? "");
+      expect(await waiting).toBeDefined();
+      expect(await pool.acquire(0, lease("a", 11))).toBeUndefined();
     });
 
     it("gives up after the wait and treats double release as a no-op", async () => {

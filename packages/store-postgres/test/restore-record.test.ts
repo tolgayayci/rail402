@@ -18,6 +18,6 @@ describe("the record of restores", () => {
     expect(rewindsTable(migration)).toBeDefined();
     expect(rewindsTable(script)).toBe(rewindsTable(migration));
     // Every restore adds its row in the restore's own transaction.
-    expect(script).toContain("INSERT INTO public.settlement_rewinds (reason) VALUES ('restore');");
+    expect(script).toContain("INSERT INTO settlement_rewinds (reason) VALUES ('restore');");
   });
 });

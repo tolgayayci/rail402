@@ -279,6 +279,24 @@ describe("checks over a small host budget", () => {
     expect(await store.dueOriginChecks(10)).toEqual([]);
   });
 
+  it("weighs a claim at the claimant's path once the path that created the listing kept failing", async () => {
+    const { store, catalog, answers, item, sells, minute } = items(10);
+    answers.set(item("junk").url, { kind: "not_payment_required", status: 503 });
+    sells("7");
+    const planted = await catalog.record(settledPayment(item("junk", { payTo: randomAddress() })));
+    const id = planted?.listingId ?? "";
+    await catalog.record(settledPayment(item("7")));
+    const owner = item("7").payTo;
+    await catalog.checkOrigins();
+    // The path may still name the owner: it is asked again first.
+    expect((await store.get(id))?.owner).not.toBe(owner);
+    for (let run = 0; run < 10; run++) {
+      minute();
+      await catalog.checkOrigins();
+    }
+    expect(await store.get(id)).toMatchObject({ owner, ...published("7") });
+  });
+
   it("backs off while the paths it asks fail for now, and asks those it has not first next time", async () => {
     const { store, catalog, asked, answers, item, sells, minute } = items(2);
     let id = "";

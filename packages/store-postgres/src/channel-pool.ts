@@ -1,5 +1,10 @@
 import { sql, type Kysely } from "kysely";
-import { MAX_QUARANTINE_FACTOR, type ChannelPool } from "@rail402.dev/facilitator";
+import {
+  MAX_QUARANTINE_FACTOR,
+  channelShare,
+  type ChannelLease,
+  type ChannelPool,
+} from "@rail402.dev/facilitator";
 import type { Database } from "./database.ts";
 
 export interface ChannelPoolOptions {
@@ -48,10 +53,10 @@ export class PostgresChannelPool implements ChannelPool {
     return new PostgresChannelPool(db, options);
   }
 
-  async acquire(waitMs: number): Promise<string | undefined> {
+  async acquire(waitMs: number, lease?: ChannelLease): Promise<string | undefined> {
     const deadline = Date.now() + waitMs;
     for (;;) {
-      const address = await this.tryAcquire();
+      const address = await this.lease(lease);
       if (address !== undefined) return address;
       const remaining = deadline - Date.now();
       if (remaining <= 0) return undefined;
@@ -59,7 +64,7 @@ export class PostgresChannelPool implements ChannelPool {
     }
   }
 
-  async release(address: string): Promise<void> {
+  async release(address: string, leaseId?: string): Promise<void> {
     await this.db
       .updateTable("channels")
       .set({
@@ -69,14 +74,17 @@ export class PostgresChannelPool implements ChannelPool {
         quarantined_until: null,
         conflict_streak: 0,
         quarantine_sequence: null,
+        lease_id: null,
+        lease_caller: null,
       })
       .where("network", "=", this.network)
       .where("address", "=", address)
       .where("leased_at", "is not", null)
+      .where(heldBy(leaseId))
       .execute();
   }
 
-  async quarantine(address: string, cooldownMs: number, sequence?: string): Promise<void> {
+  async quarantine(address: string, cooldownMs: number, sequence?: string, leaseId?: string): Promise<void> {
     // `conflict_streak` on the right-hand side is the value before this update: the first quarantine
     // in a row lasts the cooldown, each further one twice the previous, up to the maximum factor.
     const maxDoublings = Math.log2(MAX_QUARANTINE_FACTOR);
@@ -84,6 +92,8 @@ export class PostgresChannelPool implements ChannelPool {
       UPDATE channels
       SET leased_at = NULL,
           lease_expires_at = NULL,
+          lease_id = NULL,
+          lease_caller = NULL,
           released_at = now(),
           conflict_streak = conflict_streak + 1,
           quarantine_sequence = ${sequence ?? null}::text,
@@ -91,7 +101,8 @@ export class PostgresChannelPool implements ChannelPool {
             secs => ${cooldownMs / 1000}::double precision
               * power(2::double precision, least(conflict_streak, ${maxDoublings}::integer))
           )
-      WHERE network = ${this.network} AND address = ${address} AND leased_at IS NOT NULL`.execute(this.db);
+      WHERE network = ${this.network} AND address = ${address} AND leased_at IS NOT NULL
+        AND ${heldBy(leaseId)}`.execute(this.db);
   }
 
   async takeQuarantineSequence(address: string): Promise<string | undefined> {
@@ -119,7 +130,39 @@ export class PostgresChannelPool implements ChannelPool {
     return Number(row.count);
   }
 
-  private async tryAcquire(): Promise<string | undefined> {
+  /** Leases a free channel, unless the lease's caller already holds its share of the pool. */
+  private async lease(lease: ChannelLease | undefined): Promise<string | undefined> {
+    const share = channelShare(this.addresses.length);
+    const caller = lease?.caller;
+    if (caller === undefined || share >= this.addresses.length) return this.tryAcquire(this.db, lease);
+    return this.db.transaction().execute(async (trx) => {
+      // One caller's leases on a network take turns, so each counts the ones before it.
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`channels|${this.network}|${caller}`}, 402))`.execute(
+        trx,
+      );
+      const row = await trx
+        .selectFrom("channels")
+        .select((eb) => eb.fn.countAll<string>().as("count"))
+        .where("network", "=", this.network)
+        .where("address", "in", this.addresses)
+        .where("lease_caller", "=", caller)
+        .where("leased_at", "is not", null)
+        // A lease whose holder died counts only while its recorded settlement still needs the channel.
+        .where(
+          sql<boolean>`(lease_expires_at >= now() OR EXISTS (
+            SELECT 1 FROM settlements s
+            WHERE s.network = channels.network AND s.channel = channels.address
+              AND s.state = 'submitted' AND NOT s.channel_released))`,
+        )
+        .executeTakeFirstOrThrow();
+      return Number(row.count) >= share ? undefined : this.tryAcquire(trx, lease);
+    });
+  }
+
+  private async tryAcquire(
+    db: Kysely<Database>,
+    lease: ChannelLease | undefined,
+  ): Promise<string | undefined> {
     const result = await sql<{ address: string }>`
       WITH candidate AS (
         SELECT c.address
@@ -142,10 +185,18 @@ export class PostgresChannelPool implements ChannelPool {
         FOR UPDATE SKIP LOCKED
       )
       UPDATE channels c
-      SET leased_at = now(), lease_expires_at = now() + make_interval(secs => ${this.leaseTtlMs / 1000})
+      SET leased_at = now(), lease_expires_at = now() + make_interval(secs => ${this.leaseTtlMs / 1000}),
+        lease_id = ${lease?.id ?? null}, lease_caller = ${lease?.caller ?? null}
       FROM candidate
       WHERE c.network = ${this.network} AND c.address = candidate.address
-      RETURNING c.address`.execute(this.db);
+      RETURNING c.address`.execute(db);
     return result.rows[0]?.address;
   }
+}
+
+/** Leases taken by `leaseId`, and those taken without an id; every lease when none is given. */
+function heldBy(leaseId: string | undefined) {
+  return leaseId === undefined
+    ? sql<boolean>`true`
+    : sql<boolean>`(lease_id IS NULL OR lease_id = ${leaseId})`;
 }

@@ -86,7 +86,7 @@ describe("settlement timing defaults", () => {
       30_000,
       expect.anything(),
     );
-    expect(acquire).toHaveBeenCalledWith(5_000);
+    expect(acquire).toHaveBeenCalledWith(5_000, { id: expect.any(String) as string });
   });
 
   it("keeps the other defaults when only some waits are overridden", async () => {
@@ -94,7 +94,7 @@ describe("settlement timing defaults", () => {
     const claim = vi.spyOn(ledger, "claim");
     const acquire = vi.spyOn(channels, "acquire").mockResolvedValue(undefined);
     await engine.settle(payload, requirements, payment);
-    expect(acquire).toHaveBeenCalledWith(10);
+    expect(acquire).toHaveBeenCalledWith(10, { id: expect.any(String) as string });
     expect(claim).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),

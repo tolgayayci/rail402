@@ -13,7 +13,9 @@ import type { Metrics } from "./metrics.ts";
  * Access keys for signed-in GitHub accounts. `GET /keys/new` sends the browser to GitHub with a state
  * kept in a cookie; `GET /keys/callback` checks the state, reads the account's public profile (no scope
  * is asked for, and the GitHub token is never stored) and issues the account one key, shown once as
- * JSON. Signing in again replaces the key. The database keeps the key's digest only.
+ * JSON. Signing in again replaces the key, so a sign-in that another site starts (a link, a redirect)
+ * asks first: `GET /keys/new` then answers a page whose button posts to the same address. The database
+ * keeps the key's digest only.
  */
 
 /** Where the store issues keys: `PostgresIssuedKeys` in the service. */
@@ -48,6 +50,22 @@ const GITHUB_TOKEN = "https://github.com/login/oauth/access_token";
 const GITHUB_USER = "https://api.github.com/user";
 /** Sign-up requests per minute from one client address. */
 export const SIGNUP_REQUESTS_PER_MINUTE = 10;
+
+/** What a browser sent here by another site sees before the sign-in starts. */
+const CONFIRM_PAGE = `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Rail402 access key</title>
+<h1>Get a Rail402 access key</h1>
+<p>Continue with GitHub to get a key. If your account already has one, the new key replaces it and the old one stops working.</p>
+<form method="post" action="/keys/new"><button>Continue with GitHub</button></form>
+</html>
+`;
+
+/** The page loads nothing, runs nothing and cannot be framed; its form leads to GitHub's sign-in. */
+const CONFIRM_CSP =
+  "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self' https://github.com";
 
 /** An issued key's row as the access record every replica matches requests against. */
 export function issuedRecord(row: IssuedKeyRow): AccessKeyRecord {
@@ -99,6 +117,24 @@ export function signupRoutes(deps: SignupDependencies): Hono {
   });
 
   app.get("/new", (c) => {
+    // `none` is an address typed or bookmarked; a browser that sends no header is asked too.
+    const from = c.req.header("Sec-Fetch-Site");
+    if (from === "none" || from === "same-origin" || from === "same-site") return start(c);
+    if (deps.accessKeys.issuedKeys !== "on") return refuse(c, keySignupError("key_signup_closed"));
+    c.header("Cache-Control", "no-store");
+    c.header("Content-Security-Policy", CONFIRM_CSP);
+    c.header("X-Frame-Options", "DENY");
+    return c.html(CONFIRM_PAGE);
+  });
+
+  app.post("/new", (c) => {
+    // Only this page's own button posts here: another site's form names its own origin.
+    if (c.req.header("Origin") !== config.callbackUrl.origin)
+      return refuse(c, keySignupError("key_signup_state_invalid"));
+    return start(c);
+  });
+
+  const start = (c: Context) => {
     if (deps.accessKeys.issuedKeys !== "on") return refuse(c, keySignupError("key_signup_closed"));
     const state = randomBytes(24).toString("base64url");
     setCookie(c, SIGNUP_STATE_COOKIE, state, {
@@ -116,8 +152,9 @@ export function signupRoutes(deps: SignupDependencies): Hono {
     target.searchParams.set("scope", "");
     target.searchParams.set("allow_signup", "false");
     c.header("Cache-Control", "no-store");
-    return c.redirect(target.href, 302);
-  });
+    // 303: the browser follows the button's POST with a GET.
+    return c.redirect(target.href, c.req.method === "POST" ? 303 : 302);
+  };
 
   app.get("/callback", async (c) => {
     const expected = getCookie(c, SIGNUP_STATE_COOKIE);

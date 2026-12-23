@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { PaymentPayload, SettleResponse, VerifyResponse } from "@x402/core/types";
 import { reportCode } from "@rail402.dev/errors";
 import {
@@ -8,6 +9,7 @@ import {
   type ExactStellarCode,
   type UptoResponseCode,
 } from "@rail402.dev/stellar";
+import { canonicalJson } from "./fingerprint.ts";
 import type { SettledBy } from "./ledger.ts";
 
 /**
@@ -108,6 +110,11 @@ export interface SettlementRepeat {
    * lost or pending attempt from a payment that someone else settled.
    */
   readonly attempt?: string;
+  /**
+   * SHA-256 of the resource and discovery metadata the settlement was started for (`resourceHashOf`):
+   * the HTTP service compares a repeat's own with it before cataloging, and never sends it on.
+   */
+  readonly resourceHash?: string;
 }
 
 /** A settle attempt id: 16-64 letters, digits, `-` or `_`, chosen at random by the resource server. */
@@ -133,14 +140,36 @@ export function attemptOf(payload: PaymentPayload): { readonly attempt?: string 
 }
 
 /**
+ * SHA-256 of what a settle request says it pays for: its resource and its discovery metadata. Neither is
+ * signed by the payer, so whoever repeats a payment can name another resource; the hash of the request
+ * that started the settlement tells the two apart.
+ */
+export function resourceHashOf(payload: PaymentPayload): string {
+  return createHash("sha256")
+    .update(
+      canonicalJson({ resource: payload.resource ?? null, bazaar: payload.extensions?.["bazaar"] ?? null }),
+    )
+    .digest("hex");
+}
+
+/**
  * The answer to a repeat with the repeat marker in its server-internal `extensionResponses`. The
  * HTTP service moves `extensionResponses` into the `EXTENSION-RESPONSES` header, so the marker reaches
  * the resource server and never the buyer, and the body stays the answer. `attempt` is the
  * settle attempt id the settlement was started with.
  */
-export function markRepeat(response: SettleResponse, settledBy: SettledBy, attempt?: string): SettleResponse {
-  const settlement: SettlementRepeat =
-    attempt === undefined ? { repeat: true, settledBy } : { repeat: true, settledBy, attempt };
+export function markRepeat(
+  response: SettleResponse,
+  settledBy: SettledBy,
+  attempt?: string,
+  resourceHash?: string,
+): SettleResponse {
+  const settlement: SettlementRepeat = {
+    repeat: true,
+    settledBy,
+    ...(attempt === undefined ? {} : { attempt }),
+    ...(resourceHash === undefined ? {} : { resourceHash }),
+  };
   return {
     ...response,
     extensionResponses: { ...response.extensionResponses, [RAIL402_EXTENSION]: { settlement } },
@@ -154,4 +183,12 @@ export function repeatOf(response: SettleResponse): SettlementRepeat | undefined
   const settlement = rail402?.settlement;
   if (settlement?.repeat !== true) return undefined;
   return { repeat: true, settledBy: settlement.settledBy === "third_party" ? "third_party" : "rail402" };
+}
+
+/** The `resourceHash` of a settle response's repeat marker, when it is a repeat and recorded one. */
+export function repeatResourceOf(response: SettleResponse): string | undefined {
+  const rail402 = response.extensionResponses?.[RAIL402_EXTENSION] as
+    { settlement?: Partial<SettlementRepeat> } | undefined;
+  const hash = rail402?.settlement?.repeat === true ? rail402.settlement.resourceHash : undefined;
+  return typeof hash === "string" ? hash : undefined;
 }

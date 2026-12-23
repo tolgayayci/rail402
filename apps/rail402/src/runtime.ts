@@ -58,6 +58,7 @@ import {
 import {
   DatabaseProbe,
   PostgresCatalogStore,
+  PostgresUsageMeter,
   PostgresChannelPool,
   PostgresIssuedKeys,
   type PostgresRateLimiter,
@@ -70,7 +71,7 @@ import { cachedProbe } from "./cached-probe.ts";
 import { issuedRecord } from "./signup.ts";
 import { checkConnectionBudget, prepareDatabase } from "./database-checks.ts";
 import { SHARED_POOL_SIZE, databasePools } from "./database-pools.ts";
-import { createAccessStores } from "./network-stores.ts";
+import { createAccessStores, queueRouted } from "./network-stores.ts";
 import { singleFlight } from "./single-flight.ts";
 import type { NetworkReadiness, Readiness, ReadinessCheck } from "./app.ts";
 import { checkAssets, type AssetCheck } from "./asset-check.ts";
@@ -190,6 +191,15 @@ export interface Runtime {
   /** Stops background work, reconciles once more and closes the database. */
   stop(): Promise<void>;
 }
+
+/** How long `/ready` waits for the first search index before it passes without one. */
+const SEARCH_READY_WAIT_MS = 120_000;
+
+/** How often old records are removed. */
+const HOUSEKEEPING_INTERVAL_MS = 3_600_000;
+
+/** How long a zero settled off-chain keeps its record: well past any authorization, and a quarter's invoices. */
+const ZEROS_KEPT_MS = 100 * 86_400_000;
 
 /** How often the network poll refreshes balances, RPC health, the settlement counts and /health. */
 const POLL_INTERVAL_MS = 15_000;
@@ -445,8 +455,13 @@ export async function createRuntime(
 
     // Pubnet settles through connections of its own, so testnet traffic never holds all of them.
     const store = network.network === PUBNET && pubnetDb !== undefined ? pubnetDb : db;
-    const ledger: SettlementLedger =
-      store === undefined ? new MemorySettlementLedger() : new PostgresSettlementLedger(store);
+    const records = store === undefined ? undefined : new PostgresSettlementLedger(store);
+    const ledger: SettlementLedger = records ?? new MemorySettlementLedger();
+    // The hold after a restore must outlast every authorization accepted before it, under whatever
+    // maximum was configured then.
+    const longestTimeoutSeconds =
+      (await records?.longestTimeout(network.network, network.timeoutSeconds.max)) ??
+      network.timeoutSeconds.max;
     const channels: ChannelPool =
       store === undefined
         ? new MemoryChannelPool(addresses)
@@ -543,6 +558,7 @@ export async function createRuntime(
               contract: network.upto.contract,
               contractWasmHash: network.upto.wasmHash,
               zeroSettlement: network.upto.zeroSettlement,
+              longestTimeoutSeconds,
               maxTransactionFeeStroops: network.upto.maxTransactionFeeStroops,
               // Unset, it is read from the network's own RPC, cached: no request sends traffic to a
               // third party.
@@ -595,6 +611,7 @@ export async function createRuntime(
             : { keylessSpendPerHourStroops: network.keylessSponsorBudgetStroopsPerHour }),
         }),
         take: (key, perMinute) => partyLimiter.takeLimit(key, perMinute),
+        giveBack: (key, perMinute) => partyLimiter.giveBack?.(key, perMinute),
         ...(network.settleLimits.payerPerMinute === undefined
           ? {}
           : { payerPerMinute: network.settleLimits.payerPerMinute }),
@@ -654,7 +671,13 @@ export async function createRuntime(
       }
     | undefined;
   if (config.bazaar.enabled) {
-    const store: CatalogStore = db === undefined ? new MemoryCatalogStore() : new PostgresCatalogStore(db);
+    const store: CatalogStore =
+      db === undefined
+        ? new MemoryCatalogStore()
+        : queueRouted(
+            new PostgresCatalogStore(db),
+            new Map(pubnetDb === undefined ? [] : [[PUBNET, new PostgresCatalogStore(pubnetDb)]]),
+          );
     // What the discovery routes and searches read: the same catalog through the discovery pool. Inside a
     // pubnet-scoped discovery request, through the pubnet discovery pool.
     const reads: CatalogStore =
@@ -804,6 +827,7 @@ export async function createRuntime(
   // Build the search index off the request path: at startup, before /ready passes, and whenever the
   // catalog changes, so searches never wait for a cold build.
   let searchIndexed = bazaar === undefined;
+  const startedAt = performance.now();
   let indexing = false;
   const indexSearch = async () => {
     if (bazaar === undefined || indexing) return;
@@ -1189,9 +1213,25 @@ export async function createRuntime(
     }
   };
 
+  // Records nothing needs any more: old usage counters, and zeros settled off-chain long after their
+  // authorizations expired.
+  let housekeptAt = Number.NEGATIVE_INFINITY;
+  const housekeep = async () => {
+    if (db === undefined || performance.now() - housekeptAt < HOUSEKEEPING_INTERVAL_MS) return;
+    housekeptAt = performance.now();
+    try {
+      await new PostgresUsageMeter(db).prune();
+      await new PostgresSettlementLedger(db).pruneOffchainZeros(new Date(Date.now() - ZEROS_KEPT_MS));
+    } catch (error) {
+      metrics.backgroundErrors.inc({ task: "housekeeping" });
+      log.warn({ err: error }, "could not remove old records");
+    }
+  };
+
   const pollAll = async () => {
     recordAccessKeys();
     void Promise.resolve(partyLimiter.sweep()).catch(() => undefined);
+    await housekeep();
     await Promise.all(states.map(poll));
     await refreshHealth();
   };
@@ -1267,11 +1307,13 @@ export async function createRuntime(
       ? {}
       : { path: config.auth.keysFile, source: config.auth.keysSource }),
     rules: config.auth.rules,
+    ...(config.auth.issuedKeys === undefined ? {} : { issuedKeys: config.auth.issuedKeys }),
     legacy: legacyKeys(
       config.auth.apiKeyHashes,
       config.networks.map((network) => network.network),
     ),
     onReload: (outcome) => {
+      metrics.accessKeysReloadFailed.set(outcome.ok ? 0 : 1);
       if (outcome.ok) {
         log.info({ status: accessKeys.status().keys }, "access keys reloaded");
       } else {
@@ -1343,7 +1385,14 @@ export async function createRuntime(
         }
       }
       if (bazaar !== undefined) {
-        checks["search"] = searchIndexed ? { ok: true } : { ok: false, detail: "building the search index" };
+        // The first index embeds every listing. A replica waits for it only so long: searches answer from
+        // the index being built meanwhile, and payments must not wait for how much testnet listed.
+        checks["search"] = searchIndexed
+          ? { ok: true }
+          : {
+              ok: performance.now() - startedAt >= SEARCH_READY_WAIT_MS,
+              detail: "building the search index",
+            };
       }
       return { ready: Object.values(checks).every((check) => check.ok), checks };
     },

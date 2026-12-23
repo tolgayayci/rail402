@@ -232,6 +232,23 @@ describe("pinnedLookup", () => {
     }
   });
 
+  it("returns a bounded number of addresses, all of the answer checked", async () => {
+    const many = Array.from({ length: 200 }, (_, i) => ({
+      address: `8.8.4.${String(i)}`,
+      family: 4 as const,
+    }));
+    expect((await run(many, { all: true })).result).toEqual(many.slice(0, 32));
+    const { error } = await run([...many, { address: "10.0.0.1", family: 4 }], { all: true });
+    expect(error?.code).toBe(REFUSED_LOOKUP);
+  });
+
+  it("refuses the platform address some clouds answer inside their networks", async () => {
+    expect(isPublicAddress("168.63.129.16")).toBe(false);
+    expect(isPublicAddress("::ffff:168.63.129.16")).toBe(false);
+    expect(isPublicAddress("168.63.129.17")).toBe(true);
+    expect((await run([{ address: "168.63.129.16", family: 4 }])).error?.code).toBe(REFUSED_LOOKUP);
+  });
+
   it("reports resolver failures as DNS errors", async () => {
     const lookup = pinnedLookup(isPublicAddress, () => Promise.reject(new Error("SERVFAIL")));
     const error = await new Promise<NodeJS.ErrnoException | null>((resolve) => {

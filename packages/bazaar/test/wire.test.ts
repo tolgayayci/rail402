@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { randomAddress, toDiscoveryItem, trustFor, type Listing, type Trust } from "@rail402.dev/bazaar";
+import {
+  randomAddress,
+  toDiscoveryItem,
+  toListingRef,
+  toVersionItem,
+  trustFor,
+  usagePrivate,
+  withheldContent,
+  type Listing,
+  type ListingVersion,
+  type Trust,
+} from "@rail402.dev/bazaar";
 
 function listing(network: string, trust: Trust): Listing {
   const owner = randomAddress();
@@ -44,6 +55,55 @@ function listing(network: string, trust: Trust): Listing {
     settlements: 2,
   };
 }
+
+describe("what a listing gives away", () => {
+  const at = new Date("2026-10-01T13:14:15Z");
+  const dated = (network: string, settlements: number): Listing => ({
+    ...listing(network, "settled"),
+    firstCatalogedAt: at,
+    lastUpdated: at,
+    lastSettledAt: at,
+    settlements,
+  });
+
+  it("dates private usage by the day, everywhere", () => {
+    const once = dated("stellar:testnet", 1);
+    const item = toDiscoveryItem([once]);
+    expect(usagePrivate(once)).toBe(true);
+    expect(JSON.stringify(item)).not.toContain("13:14:15");
+    expect(item.lastUpdated).toBe("2026-10-01T00:00:00.000Z");
+    expect(toListingRef(once, "stellar:testnet").lastUpdated).toBe("2026-10-01T00:00:00.000Z");
+  });
+
+  it("dates a version by the day when its settlement is not named", () => {
+    const version: ListingVersion = {
+      listingId: "l",
+      version: 1,
+      createdAt: at,
+      cause: "settlement",
+      owner: "GA",
+      content: listing("stellar:testnet", "settled").content,
+      trust: "settled",
+      state: "published",
+      transaction: "ab".repeat(32),
+    };
+    expect(toVersionItem(version, false).createdAt).toBe("2026-10-01T00:00:00.000Z");
+    expect(toVersionItem(version, true).createdAt).toBe(at.toISOString());
+  });
+
+  it("shows of an unconfirmed option's extra only what a payment needs", () => {
+    const { content } = listing("stellar:testnet", "settled");
+    const [option] = content.accepts;
+    if (option === undefined) throw new Error("no option");
+    const shown = withheldContent({
+      ...content,
+      accepts: [
+        { ...option, extra: { areFeesSponsored: true, facilitatorAddress: "call +1 555", note: "spam" } },
+      ],
+    });
+    expect(shown.accepts[0]?.extra).toEqual({ areFeesSponsored: true });
+  });
+});
 
 describe("discovery items", () => {
   it("shows pubnet trust only from pubnet proof", () => {

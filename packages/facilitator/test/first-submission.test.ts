@@ -6,7 +6,7 @@
  * signed nothing by the end of its claim window stops there, so a hung RPC can never let two
  * settlements share a channel.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   Account,
   Address,
@@ -207,15 +207,20 @@ describe("a first submission the network refuses for good", () => {
       ),
     ).toMatchObject({ success: false, errorReason: "settlement_pending" });
     expect(firstSends).toBe(1);
-    expect((await ledger.find(intent.key))?.state).toBe("submitted");
+    // Nobody accepted its bytes, so only the outcome waits, not the channel.
+    expect(await ledger.find(intent.key)).toMatchObject({ state: "submitted", channelReleased: true });
+    expect(await channels.acquire(0)).toBe(channel.publicKey());
+    await channels.release(channel.publicKey());
+    const send = vi.spyOn(server, "sendTransaction");
 
     server.ledger = EXPIRATION + 1;
     expect(await engine.reconcile()).toBe(1);
+    expect(send).not.toHaveBeenCalled();
     const record = await ledger.find(intent.key);
     expect(record).toMatchObject({ state: "failed", feeChargedStroops: "0" });
     expect(record?.response).toMatchObject({ success: false, errorReason: SUBMISSION_FAILED });
     expect(record?.response?.transaction).toBe(record?.transactionHash);
-    expect(record?.response?.errorMessage).toMatch(/txBadAuth/);
+    expect(record?.response?.errorMessage).toMatch(/rejected the settlement transaction/);
     expect(await channels.acquire(0)).toBe(channel.publicKey());
     expect(await ledger.committedFeesSince(NETWORK, new Date(Date.now() - 60_000))).toBe(0n);
     // A repeat is answered from the record.
@@ -931,8 +936,9 @@ describe("an exact settlement whose own transaction can never land", () => {
     expect(result).toMatchObject({ success: false, errorReason: "settlement_pending" });
     const record = await ledger.find(intent.key);
     expect(record?.state).toBe("submitted");
-    // Its bytes may still be sent through, so the settlement keeps its channel.
-    expect(await channels.acquire(0)).toBeUndefined();
+    // The network refused its bytes for good, so the next settlement may use the channel meanwhile.
+    expect(await channels.acquire(0)).toBe(channel.publicKey());
+    await channels.release(channel.publicKey());
 
     // A holder of the payment lands the authorization two ledgers later.
     server.ledger += 2;

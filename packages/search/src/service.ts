@@ -433,6 +433,8 @@ export class SearchService {
   /** Whether a search for `query` would find its embedding in the cache (no embedder run needed). */
   isQueryCached(query: string): boolean {
     if (this.embedder === undefined) return true;
+    // Refused before it is parsed, so it is no cheaper than a search.
+    if (query.trim().length > MAX_QUERY_LENGTH) return false;
     const text = parseQuery(query.trim(), this.assets.symbols()).text;
     return text === "" || this.queryCache.has(this.queryKey(text));
   }

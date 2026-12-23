@@ -123,6 +123,9 @@ class FakeStore implements IssuedKeyStore {
   }
 }
 
+/** What a browser sends for an address its user typed. */
+const TYPED = { "sec-fetch-site": "none" };
+
 interface GitHubUser {
   id: number;
   login: string;
@@ -182,7 +185,7 @@ function make(changes: Record<string, string> = {}) {
     app.request(`https://${host}${path}`, { headers: { host, ...headers } });
   /** The whole sign-in: `/keys/new`, then GitHub's redirect back to `/keys/callback`. */
   const signIn = async (address = "198.51.100.7") => {
-    const started = await get("/keys/new", { "x-forwarded-for": address });
+    const started = await get("/keys/new", { ...TYPED, "x-forwarded-for": address });
     const location = new URL(started.headers.get("location") ?? "");
     const state = location.searchParams.get("state") ?? "";
     const cookie = `${SIGNUP_STATE_COOKIE}=${state}`;
@@ -242,6 +245,20 @@ describe("key sign-up configuration", () => {
     expect(error.message).toMatch(message);
   });
 
+  it("keeps issued keys together below the network's budget", () => {
+    expect(
+      loadConfig(env({ PUBNET_MAX_SPONSOR_SPEND_XLM_PER_HOUR: "10" })).keySignup
+        ?.totalSponsorBudgetStroopsPerHour,
+    ).toBe(50_000_000n);
+    const total = (xlm: string) =>
+      env({
+        PUBNET_MAX_SPONSOR_SPEND_XLM_PER_HOUR: "10",
+        KEY_SIGNUP_TOTAL_SPONSOR_BUDGET_XLM_PER_HOUR: xlm,
+      });
+    expect(loadConfig(total("2")).keySignup?.totalSponsorBudgetStroopsPerHour).toBe(20_000_000n);
+    expect(refusal(() => loadConfig(total("10"))).message).toMatch(/must be below the network's/);
+  });
+
   it("refuses the client secret from the environment once pubnet is enabled", () => {
     const error = refusal(() =>
       loadConfig({
@@ -274,7 +291,7 @@ describe("the issued-keys switch of the key file", () => {
 describe("key sign-up through GitHub", () => {
   it("sends the browser to GitHub with a state cookie and no scope", async () => {
     const { get } = make();
-    const response = await get("/keys/new");
+    const response = await get("/keys/new", TYPED);
     expect(response.status).toBe(302);
     const location = new URL(response.headers.get("location") ?? "");
     expect(location.origin + location.pathname).toBe("https://github.com/login/oauth/authorize");
@@ -289,6 +306,28 @@ describe("key sign-up through GitHub", () => {
     expect(cookie).toMatch(/Secure/i);
     expect(cookie).toMatch(/SameSite=Lax/i);
     expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("asks before a sign-in another site started, and takes the answer from its own page only", async () => {
+    const { app, get } = make();
+    for (const headers of [{ "sec-fetch-site": "cross-site" }, {} as Record<string, string>]) {
+      const asked = await get("/keys/new", headers);
+      expect(asked.status).toBe(200);
+      expect(asked.headers.get("set-cookie")).toBeNull();
+      expect(asked.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+      expect(await asked.text()).toContain('<form method="post" action="/keys/new">');
+    }
+    const answer = (origin?: string) =>
+      app.request(`https://${MAINNET_HOST}/keys/new`, {
+        method: "POST",
+        headers: { host: MAINNET_HOST, ...(origin === undefined ? {} : { origin }) },
+      });
+    expect((await answer("https://evil.example")).status).toBe(400);
+    expect((await answer()).status).toBe(400);
+    const started = await answer(`https://${MAINNET_HOST}`);
+    expect(started.status).toBe(303);
+    expect(started.headers.get("location")).toContain("https://github.com/login/oauth/authorize");
+    expect(started.headers.get("set-cookie")).toContain(SIGNUP_STATE_COOKIE);
   });
 
   it("issues one key shown once, which then pays on pubnet only, and keeps only its digest", async () => {
@@ -336,7 +375,7 @@ describe("key sign-up through GitHub", () => {
 
   it("refuses a callback without the state it started with", async () => {
     const { get, store } = make();
-    const started = await get("/keys/new");
+    const started = await get("/keys/new", TYPED);
     const state = new URL(started.headers.get("location") ?? "").searchParams.get("state") ?? "";
     for (const headers of [{} as Record<string, string>, { cookie: `${SIGNUP_STATE_COOKIE}=${state}x` }]) {
       const response = await get(`/keys/callback?code=abc&state=${state}`, headers);
@@ -425,10 +464,10 @@ describe("key sign-up through GitHub", () => {
     const { get } = make({ TRUSTED_PROXY_HOPS: "1" });
     const statuses: number[] = [];
     for (let i = 0; i < 11; i++)
-      statuses.push((await get("/keys/new", { "x-forwarded-for": "203.0.113.9" })).status);
+      statuses.push((await get("/keys/new", { ...TYPED, "x-forwarded-for": "203.0.113.9" })).status);
     expect(statuses.slice(0, 10).every((status) => status === 302)).toBe(true);
     expect(statuses[10]).toBe(429);
-    expect((await get("/keys/new", { "x-forwarded-for": "203.0.113.10" })).status).toBe(302);
+    expect((await get("/keys/new", { ...TYPED, "x-forwarded-for": "203.0.113.10" })).status).toBe(302);
   });
 });
 

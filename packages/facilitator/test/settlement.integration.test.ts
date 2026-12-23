@@ -192,7 +192,9 @@ describe.skipIf(!available)("exact settlement on a live network", () => {
       transaction: first.transaction,
       payer: payer.publicKey(),
     });
-    expect(extensionResponses).toEqual({ rail402: { settlement: { repeat: true, settledBy: "rail402" } } });
+    expect(extensionResponses).toMatchObject({
+      rail402: { settlement: { repeat: true, settledBy: "rail402" } },
+    });
     expect(await net.tokenBalance(usdc.sac, payer.publicKey())).toBe(1_000_000_000n - 1_000_000n);
   });
 

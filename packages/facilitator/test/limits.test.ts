@@ -70,6 +70,32 @@ describe("SettleLimits", () => {
       reason: expect.stringMatching(/failed on-chain 3 times/) as string,
     });
     expect((await limits.admit(context("GOOD"))).ok).toBe(true);
+    // A failure that arrived after the admission stops the payer before the sponsor signs.
+    expect((await limits.admitVerified(context("GOOD"))).ok).toBe(true);
+    failures.set("GOOD", 3);
+    expect(await limits.admitVerified(context("GOOD"))).toMatchObject({ ok: false, limit: "payer_cooldown" });
+  });
+
+  it("gives the payer's count back when the payTo's limit refuses", async () => {
+    const counts = new Map<string, number>();
+    const limits = new SettleLimits({
+      network: NETWORK,
+      take: (key, perMinute) => {
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+        return (counts.get(key) ?? 0) > perMinute ? 30 : 0;
+      },
+      giveBack: (key) => {
+        counts.set(key, (counts.get(key) ?? 0) - 1);
+      },
+      payerPerMinute: 5,
+      payToPerMinute: 1,
+      failClosed: true,
+    });
+    const payment = { ...context("GBUYER"), payTo: "GBUSY" };
+    expect((await limits.admitVerified(payment)).ok).toBe(true);
+    for (let i = 0; i < 10; i++)
+      expect(await limits.admitVerified(payment)).toMatchObject({ ok: false, limit: "payto_rate" });
+    expect((await limits.admitVerified({ ...payment, payTo: "GOTHER" })).ok).toBe(true);
   });
 
   it("fails closed on pubnet and open elsewhere when the counter cannot answer", async () => {

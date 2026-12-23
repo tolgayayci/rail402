@@ -45,6 +45,8 @@ const DNS_ERRORS = new Set([
 ]);
 /** Hosts whose validated addresses are remembered for the connected-address check. */
 const MAX_REMEMBERED_HOSTS = 1_024;
+/** Addresses remembered per host, the newest: a host can change its answer on every lookup. */
+const MAX_REMEMBERED_ADDRESSES = 128;
 
 /**
  * Creates a fetch for untrusted URLs on `node:http(s)`:
@@ -82,7 +84,15 @@ export function createSafeFetch(input: EgressPolicyInput = {}): SafeFetch {
       known = new Set();
       validated.set(hostname, known);
     }
-    for (const entry of addresses) known.add(normalizeAddress(entry.address));
+    for (const entry of addresses) {
+      const address = normalizeAddress(entry.address);
+      known.delete(address);
+      known.add(address);
+    }
+    for (const address of known) {
+      if (known.size <= MAX_REMEMBERED_ADDRESSES) break;
+      known.delete(address);
+    }
   };
   const lookup = pinnedLookup(isAllowed, policy.resolve, observe);
   // `timeout` on the agent is the idle limit of a kept connection: Node closes a free socket that
@@ -627,12 +637,15 @@ function classify(error: NodeJS.ErrnoException, stage: EgressStage): EgressError
       details,
     });
   }
+  // Only before the request is written: once it is, a TLS alert says nothing about whether the server
+  // took it, so the error keeps its stage.
   if (
     stage === "tls" ||
-    code.startsWith("ERR_TLS") ||
-    code.startsWith("ERR_SSL") ||
-    code.includes("CERT") ||
-    code.startsWith("UNABLE_TO_")
+    (stage === "connect" &&
+      (code.startsWith("ERR_TLS") ||
+        code.startsWith("ERR_SSL") ||
+        code.includes("CERT") ||
+        code.startsWith("UNABLE_TO_")))
   ) {
     return new EgressError("egress_tls_failed", "tls", { details });
   }

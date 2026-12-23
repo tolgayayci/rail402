@@ -58,6 +58,7 @@ export interface ListingSummary {
   readonly trust: Trust;
   readonly owner: string;
   readonly settlements: number;
+  /** Only the day while the listing's usage is private: the time would name its first settlement. */
   readonly firstCataloged: string;
   /** Absent while the listing's usage is private (`usagePrivate`). */
   readonly lastSettled?: string;
@@ -93,7 +94,7 @@ export function toDiscoveryItem(listings: ResourceListings): DiscoveryItem {
     type: content.kind,
     x402Version: 2,
     accepts: listings.flatMap((listing) => listing.content.accepts.map((option) => ({ ...option }))),
-    lastUpdated: latest(listings.map((listing) => listing.lastUpdated)).toISOString(),
+    lastUpdated: latest(listings.map(updatedAt)).toISOString(),
     ...(content.description === undefined ? {} : { description: content.description }),
     ...(content.mimeType === undefined ? {} : { mimeType: content.mimeType }),
     ...(content.serviceName === undefined ? {} : { serviceName: content.serviceName }),
@@ -146,7 +147,10 @@ function toListingSummary(listing: Listing): ListingSummary {
     trust: listing.trust,
     owner: listing.owner,
     settlements: listing.settlements,
-    firstCataloged: listing.firstCatalogedAt.toISOString(),
+    firstCataloged: (usagePrivate(listing)
+      ? dayOf(listing.firstCatalogedAt)
+      : listing.firstCatalogedAt
+    ).toISOString(),
     ...(usagePrivate(listing) ? {} : { lastSettled: listing.lastSettledAt.toISOString() }),
     ...(listing.facts === undefined
       ? {}
@@ -159,6 +163,16 @@ function toListingSummary(listing: Listing): ListingSummary {
   };
 }
 
+/** The start of the UTC day of `date`. */
+function dayOf(date: Date): Date {
+  return new Date(Math.floor(date.getTime() / 86_400_000) * 86_400_000);
+}
+
+/** When a listing changed, by its day while its usage is private: a settlement may have changed it. */
+function updatedAt(listing: Listing): Date {
+  return usagePrivate(listing) ? dayOf(listing.lastUpdated) : listing.lastUpdated;
+}
+
 function latest(dates: readonly Date[]): Date {
   return new Date(Math.max(...dates.map((date) => date.getTime())));
 }
@@ -166,12 +180,16 @@ function latest(dates: readonly Date[]): Date {
 /**
  * One version of a listing's history. `linked: false` leaves out the settlement transaction that caused
  * it: for a listing whose usage is private, or on a network that publishes usage counts only, the
- * history never links a settlement, and with it its payer, to the listing.
+ * history never links a settlement, and with it its payer, to the listing. A version a settlement
+ * caused is then dated by its day only, as its time would find the transaction on chain.
  */
 export function toVersionItem(version: ListingVersion, linked = true) {
   return {
     version: version.version,
-    createdAt: version.createdAt.toISOString(),
+    createdAt: (linked || version.cause !== "settlement"
+      ? version.createdAt
+      : dayOf(version.createdAt)
+    ).toISOString(),
     cause: version.cause,
     ...(version.transaction === undefined || !linked ? {} : { transaction: version.transaction }),
     owner: version.owner,
@@ -188,7 +206,7 @@ export function toVersionItem(version: ListingVersion, linked = true) {
  * icon, MIME type and bazaar `info` and `schema`. A listing that is not published (pending, or
  * withdrawn) may carry metadata a payer echoed and no origin confirmed, under the payTo it paid, so
  * the public detail and history routes show only its resource, kind and the payment options that
- * were settled.
+ * were settled, with the `extra` fields a payment needs and no others.
  */
 export function withheldContent(content: ListingContent): ListingContent {
   return {
@@ -201,7 +219,23 @@ export function withheldContent(content: ListingContent): ListingContent {
       schema: {},
       ...(content.bazaar.routeTemplate === undefined ? {} : { routeTemplate: content.bazaar.routeTemplate }),
     },
-    accepts: content.accepts,
+    accepts: content.accepts.map(({ scheme, network, asset, payTo, amount, maxTimeoutSeconds, extra }) => ({
+      scheme,
+      network,
+      asset,
+      payTo,
+      amount,
+      maxTimeoutSeconds,
+      extra: {
+        ...(typeof extra["areFeesSponsored"] === "boolean"
+          ? { areFeesSponsored: extra["areFeesSponsored"] }
+          : {}),
+        ...(typeof extra["facilitatorAddress"] === "string" &&
+        /^[GC][A-Z2-7]{55}$/.test(extra["facilitatorAddress"])
+          ? { facilitatorAddress: extra["facilitatorAddress"] }
+          : {}),
+      },
+    })),
   };
 }
 
@@ -258,7 +292,7 @@ export function toListingRef(listing: Listing, network: string, asset?: string):
     amount: option?.amount ?? "",
     asset: option?.asset ?? "",
     network,
-    lastUpdated: listing.lastUpdated.toISOString(),
+    lastUpdated: updatedAt(listing).toISOString(),
   };
 }
 

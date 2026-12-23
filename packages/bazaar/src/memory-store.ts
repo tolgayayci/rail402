@@ -8,6 +8,7 @@ import {
   mergeCandidates,
   identityKey,
   MAX_PROPOSED_OWNERS,
+  RETIRED_LISTING,
   OWNER_CLAIM_DELAY_MS,
   abandoned,
   expired,
@@ -303,10 +304,21 @@ export class MemoryCatalogStore implements CatalogStore {
     const now = this.now();
     const due = [...this.outbox.values()]
       .filter((entry) => entry.dueAt <= now && entry.claimedUntil <= now)
-      .sort((a, b) => a.dueAt - b.dueAt)
-      .slice(0, limit);
-    for (const entry of due) entry.claimedUntil = now + leaseMs;
-    return Promise.resolve(due.map(({ payment, attempts }) => ({ payment, attempts })));
+      .sort((a, b) => a.dueAt - b.dueAt);
+    // The first of every network, then the second of every network, and so on.
+    const turns = new Map<string, number>();
+    const claimed = due
+      .map((entry) => {
+        const { network } = entry.payment.requirements;
+        const turn = turns.get(network) ?? 0;
+        turns.set(network, turn + 1);
+        return { entry, turn };
+      })
+      .sort((a, b) => a.turn - b.turn)
+      .slice(0, limit)
+      .map(({ entry }) => entry);
+    for (const entry of claimed) entry.claimedUntil = now + leaseMs;
+    return Promise.resolve(claimed.map(({ payment, attempts }) => ({ payment, attempts })));
   }
 
   deferSettlement(transaction: string, delayMs: number): Promise<void> {
@@ -460,13 +472,14 @@ export class MemoryCatalogStore implements CatalogStore {
           since,
         );
       },
-      countPublishedBy: (network, owner) =>
+      countPublishedBy: (network, owner, origin) =>
         Promise.resolve(
           [...this.listings.values()].filter(
             (listing) =>
               listing.state === "published" &&
               listing.identity.network === network &&
               listing.owner === owner &&
+              resourceOrigin(listing.identity.resource) === origin &&
               listing.trust !== "settled",
           ).length,
         ),
@@ -496,7 +509,9 @@ export class MemoryCatalogStore implements CatalogStore {
         this.history.delete(listingId);
         this.checks.delete(listingId);
         for (const [transaction, entry] of this.observations) {
-          if (entry.listingId === listingId) this.observations.delete(transaction);
+          // The settlement stays used: it can never catalog another resource.
+          if (entry.listingId === listingId)
+            this.observations.set(transaction, { ...entry, listingId: RETIRED_LISTING });
         }
         return Promise.resolve();
       },
@@ -515,29 +530,26 @@ export class MemoryCatalogStore implements CatalogStore {
         proposedOwner?: string,
         settled?: SettledOption,
         probe?: ToolCallProposal,
+        payer?: string,
       ) => {
         const existing = this.checks.get(listingId);
         const claimants = existing?.check.proposedOwners ?? [];
         if (reason === "owner_conflict" && existing !== undefined) {
           // A claim joins the check already requested; it never resets it or replaces another claim.
-          if (
-            proposedOwner === undefined ||
-            claimants.includes(proposedOwner) ||
-            claimants.length >= MAX_PROPOSED_OWNERS
-          ) {
-            return Promise.resolve();
-          }
+          if (proposedOwner === undefined || claimants.includes(proposedOwner)) return Promise.resolve(true);
+          if (claimants.length >= MAX_PROPOSED_OWNERS) return Promise.resolve(false);
           existing.check = {
             ...existing.check,
             reason: "owner_conflict",
             proposedOwners: [...claimants, proposedOwner],
+            claimUrls: { ...existing.check.claimUrls, [proposedOwner]: url },
             requestId: randomUUID(),
           };
           const dueAt = Math.min(existing.dueAt, this.now() + OWNER_CLAIM_DELAY_MS);
           if (dueAt < existing.dueAt && existing.check.attempts > 0) existing.retryAt ??= existing.dueAt;
           existing.dueAt = dueAt;
           delete existing.claimedUntil;
-          return Promise.resolve();
+          return Promise.resolve(true);
         }
         const network = this.listings.get(listingId)?.identity.network ?? "";
         if (reason === "owner_conflict") {
@@ -548,12 +560,14 @@ export class MemoryCatalogStore implements CatalogStore {
               url,
               attempts: 0,
               requestId: randomUUID(),
-              ...(proposedOwner === undefined ? {} : { proposedOwners: [proposedOwner] }),
+              ...(proposedOwner === undefined
+                ? {}
+                : { proposedOwners: [proposedOwner], claimUrls: { [proposedOwner]: url } }),
             },
             network,
             dueAt: this.now(),
           });
-          return Promise.resolve();
+          return Promise.resolve(true);
         }
         // A settlement that paid the owner adds its candidate; the check keeps its retry count.
         const before = existing === undefined ? [] : checkCandidates(existing.check);
@@ -561,6 +575,7 @@ export class MemoryCatalogStore implements CatalogStore {
           url,
           ...(settled === undefined ? {} : { settled }),
           ...(probe === undefined ? {} : { probe }),
+          ...(payer === undefined ? {} : { payer }),
         });
         const attempts = existing?.check.attempts ?? 0;
         const unlisted = this.listings.get(listingId)?.state !== "published";
@@ -581,7 +596,9 @@ export class MemoryCatalogStore implements CatalogStore {
             url: keep ? existing.check.url : url,
             attempts,
             requestId: soon ? randomUUID() : existing.check.requestId,
-            ...(claimants.length === 0 ? {} : { proposedOwners: claimants }),
+            ...(claimants.length === 0
+              ? {}
+              : { proposedOwners: claimants, claimUrls: existing?.check.claimUrls ?? {} }),
             ...(settled === undefined ? {} : { settled }),
             ...(probe === undefined ? {} : { probe }),
             candidates,
@@ -592,7 +609,7 @@ export class MemoryCatalogStore implements CatalogStore {
           // Made due before its scheduled retry, it keeps that retry's time: only scheduled runs spend one.
           ...(retryAt === undefined ? {} : { retryAt }),
         });
-        return Promise.resolve();
+        return Promise.resolve(true);
       },
     };
   }

@@ -5,6 +5,7 @@ import {
   checkCandidates,
   mergeCandidates,
   MAX_PROPOSED_OWNERS,
+  RETIRED_LISTING,
   OWNER_CLAIM_DELAY_MS,
   PRIVATE_USAGE_EXTENSION,
   RESOURCE_ORIGIN_PATTERN,
@@ -449,11 +450,18 @@ export class PostgresCatalogStore implements CatalogStore {
     const result = await sql<Selectable<CatalogOutboxTable>>`
       UPDATE catalog_outbox SET claimed_until = now() + make_interval(secs => ${leaseMs / 1000})
       WHERE transaction IN (
-        SELECT transaction FROM catalog_outbox
-        WHERE due_at <= now() AND (claimed_until IS NULL OR claimed_until <= now())
-        ORDER BY due_at
+        SELECT o.transaction FROM catalog_outbox o
+        JOIN (
+          -- The first of every network, then the second of every network, and so on.
+          SELECT transaction, row_number() OVER (
+            PARTITION BY payment->'requirements'->>'network' ORDER BY due_at) AS turn
+          FROM catalog_outbox
+          WHERE due_at <= now() AND (claimed_until IS NULL OR claimed_until <= now())
+        ) AS turns ON turns.transaction = o.transaction
+        WHERE o.claimed_until IS NULL OR o.claimed_until <= now()
+        ORDER BY turns.turn, o.due_at
         LIMIT ${limit}
-        FOR UPDATE SKIP LOCKED
+        FOR UPDATE OF o SKIP LOCKED
       )
       RETURNING *`.execute(this.db);
     return result.rows
@@ -679,6 +687,14 @@ export class PostgresCatalogStore implements CatalogStore {
         .execute();
     };
 
+    /** Whether a settlement was observed for a listing removed since. */
+    const retired = async (transaction: string): Promise<boolean> =>
+      (await db
+        .selectFrom("retired_transactions")
+        .select("transaction")
+        .where("transaction", "=", transaction)
+        .executeTakeFirst()) !== undefined;
+
     return {
       find: async (identity) => {
         const row = await db
@@ -708,6 +724,7 @@ export class PostgresCatalogStore implements CatalogStore {
         return (row?.reason ?? undefined) as QuarantineReason | undefined;
       },
       observe: async (listingId, observation) => {
+        if (await retired(observation.transaction)) return "elsewhere";
         const inserted = await db
           .insertInto("listing_observations")
           .values({
@@ -735,7 +752,8 @@ export class PostgresCatalogStore implements CatalogStore {
           .select("listing_id")
           .where("transaction", "=", transaction)
           .executeTakeFirst();
-        return row?.listing_id;
+        if (row !== undefined) return row.listing_id;
+        return (await retired(transaction)) ? RETIRED_LISTING : undefined;
       },
       countCreatedBy: async (owner, network, origin, since) => {
         // Held until the transaction ends, so two checks never both take an owner's last place.
@@ -755,15 +773,14 @@ export class PostgresCatalogStore implements CatalogStore {
           .where("state", "=", "published")
           .where("trust", "<>", "settled")
           // resourceOrigin, in SQL: the owner's few recent listings are narrowed to the one origin.
-          .where(
-            sql<string>`coalesce(substring(resource from ${RESOURCE_ORIGIN_PATTERN}::text), resource)`,
-            "=",
-            origin,
-          )
+          .where(servedFrom(origin))
           .executeTakeFirstOrThrow();
         return quotaCount(row);
       },
       countCreatedByPayer: async (payer, network, since) => {
+        // Held until the transaction ends, so two settlements never both take a payer's last place.
+        const quota = createHash("sha256").update(["payer", payer, network].join("\u0000")).digest("hex");
+        await sql`SELECT pg_advisory_xact_lock(hashtextextended(${quota}, 402))`.execute(db);
         // A listing's first version names the settlement that created it; its observation, the payer.
         const row = await db
           .selectFrom("listing_versions as v")
@@ -792,7 +809,7 @@ export class PostgresCatalogStore implements CatalogStore {
           .executeTakeFirstOrThrow();
         return quotaCount(row);
       },
-      countPublishedBy: async (network, owner) => {
+      countPublishedBy: async (network, owner, origin) => {
         const row = await db
           .selectFrom("listings")
           .select((eb) => eb.fn.countAll<string>().as("count"))
@@ -800,6 +817,7 @@ export class PostgresCatalogStore implements CatalogStore {
           .where("network", "=", network)
           .where("state", "=", "published")
           .where("trust", "<>", "settled")
+          .where(servedFrom(origin))
           .executeTakeFirstOrThrow();
         return Number(row.count);
       },
@@ -844,7 +862,12 @@ export class PostgresCatalogStore implements CatalogStore {
         await bump();
       },
       remove: async (listingId) => {
-        // Versions, options, observations and the origin check go with it (ON DELETE CASCADE).
+        // Versions, options, observations and the origin check go with it (ON DELETE CASCADE); the
+        // settlements stay used, so none of them can catalog another resource.
+        await sql`
+          INSERT INTO retired_transactions (transaction)
+          SELECT transaction FROM listing_observations WHERE listing_id = ${listingId}
+          ON CONFLICT (transaction) DO NOTHING`.execute(db);
         await db.deleteFrom("listings").where("id", "=", listingId).execute();
       },
       update: async (listing, version) => {
@@ -874,7 +897,7 @@ export class PostgresCatalogStore implements CatalogStore {
           await bump();
         }
       },
-      requestOriginCheck: async (listingId, reason, url, proposedOwner, settled, probe) => {
+      requestOriginCheck: async (listingId, reason, url, proposedOwner, settled, probe, payer) => {
         if (reason === "owner_conflict") {
           const claim = proposedOwner ?? null;
           // A claim joins a check already requested: it adds its claimant (up to the cap) and changes
@@ -883,6 +906,7 @@ export class PostgresCatalogStore implements CatalogStore {
             UPDATE origin_checks SET
               reason = 'owner_conflict',
               proposed_owners = array_append(proposed_owners, ${claim}::text),
+              claim_urls = claim_urls || jsonb_build_object(${claim}::text, ${url}::text),
               due_at = LEAST(due_at, now() + make_interval(secs => ${OWNER_CLAIM_DELAY_MS / 1000})),
               retry_at = CASE WHEN attempts > 0
                 AND due_at > now() + make_interval(secs => ${OWNER_CLAIM_DELAY_MS / 1000})
@@ -894,8 +918,8 @@ export class PostgresCatalogStore implements CatalogStore {
               AND NOT (${claim}::text = ANY(proposed_owners))
               AND cardinality(proposed_owners) < ${MAX_PROPOSED_OWNERS}
             RETURNING listing_id`.execute(db);
-          if (joined.rows.length > 0) return;
-          await db
+          if (joined.rows.length > 0) return true;
+          const created = await db
             .insertInto("origin_checks")
             .values({
               listing_id: listingId,
@@ -903,10 +927,16 @@ export class PostgresCatalogStore implements CatalogStore {
               reason,
               url,
               proposed_owners: claim === null ? [] : [claim],
+              ...(claim === null ? {} : { claim_urls: JSON.stringify({ [claim]: url }) }),
             })
             .onConflict((conflict) => conflict.column("listing_id").doNothing())
-            .execute();
-          return;
+            .returning("listing_id")
+            .executeTakeFirst();
+          if (created !== undefined || claim === null) return true;
+          const held = await sql<{ held: boolean }>`
+            SELECT ${claim}::text = ANY(proposed_owners) AS held
+            FROM origin_checks WHERE listing_id = ${listingId}`.execute(db);
+          return held.rows[0]?.held === true;
         }
         // A settlement that paid the owner adds its candidate; the check keeps its retry count. The
         // listing's transaction serialises requests, so these reads stay current.
@@ -930,6 +960,7 @@ export class PostgresCatalogStore implements CatalogStore {
           url,
           ...(settled === undefined ? {} : { settled }),
           ...(probe === undefined ? {} : { probe }),
+          ...(payer === undefined ? {} : { payer }),
         });
         const listing = await db
           .selectFrom("listings")
@@ -975,6 +1006,7 @@ export class PostgresCatalogStore implements CatalogStore {
             })),
           )
           .execute();
+        return true;
       },
     };
   }
@@ -985,6 +1017,10 @@ export class PostgresCatalogStore implements CatalogStore {
  * (trust `settled`, such as an `mcp://` tool), or it declares PRIVATE_USAGE_EXTENSION.
  */
 const PRIVATE_USAGE = sql<boolean>`(l.trust = 'settled' OR coalesce(l.content -> 'extensions', '[]'::jsonb) ? ${PRIVATE_USAGE_EXTENSION}::text)`;
+
+/** Whether a listing's resource is served from `origin`: `resourceOrigin`, in SQL. */
+const servedFrom = (origin: string) =>
+  sql<boolean>`coalesce(substring(resource from ${RESOURCE_ORIGIN_PATTERN}::text), resource) = ${origin}`;
 
 /** A quota's count row as `QuotaCount`. */
 function quotaCount(row: { count: string; earliest: Date | string | null }): QuotaCount {
@@ -1011,7 +1047,9 @@ function toOriginCheck(row: Selectable<OriginChecksTable> & { early?: boolean })
     attempts: row.attempts,
     ...(row.early === true ? { early: true } : {}),
     requestId: row.request_id,
-    ...(row.proposed_owners.length === 0 ? {} : { proposedOwners: row.proposed_owners }),
+    ...(row.proposed_owners.length === 0
+      ? {}
+      : { proposedOwners: row.proposed_owners, claimUrls: row.claim_urls }),
     ...(row.settled_option === null ? {} : { settled: row.settled_option }),
     ...(row.probe === null ? {} : { probe: row.probe }),
     ...(row.candidates.length === 0 ? {} : { candidates: row.candidates }),

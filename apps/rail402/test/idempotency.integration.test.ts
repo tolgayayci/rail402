@@ -58,7 +58,15 @@ const available = await net.available();
 const NETWORK = "stellar:testnet";
 const CHANNELS = 12;
 
-const REPEAT = { rail402: { settlement: { repeat: true, settledBy: "rail402" } } };
+const REPEAT = {
+  rail402: {
+    settlement: {
+      repeat: true,
+      settledBy: "rail402",
+      resourceHash: expect.stringMatching(/^[0-9a-f]{64}$/) as string,
+    },
+  },
+};
 
 /** What a repeat of a payment whose success was already returned is answered: refused, naming it. */
 const duplicateOf = (first: SettleResponse) => ({
@@ -323,7 +331,8 @@ describe.skipIf(!available)("settlement idempotency on a live network", () => {
         success: false,
         errorReason: "settle_exact_stellar_transaction_expired",
         transaction: hash,
-        extensionResponses: REPEAT,
+        // Claimed here without a request, so it has no resource hash to compare.
+        extensionResponses: { rail402: { settlement: { repeat: true, settledBy: "rail402" } } },
       });
       expect(await net.tokenBalance(usdc.sac, payer.publicKey())).toBe(START);
       const fresh = await pay(payer, 1_000_000n);
@@ -347,7 +356,7 @@ describe.skipIf(!available)("settlement idempotency on a live network", () => {
       } finally {
         proxy.hideTransactions = false;
       }
-      expect(repeat).toEqual(markRepeat(pending, "rail402"));
+      expect(repeat).toEqual({ ...pending, extensionResponses: REPEAT });
 
       await expect.poll(async () => (await facilitator.reconcile()) > 0, { timeout: 30_000 }).toBe(true);
       expect(await facilitator.core.settle(payload, requirements)).toMatchObject({
@@ -614,8 +623,9 @@ describe.skipIf(!available)("settlement idempotency on a live network", () => {
       expect(first).toMatchObject({ success: true });
       expect(first.extensionResponses).toBeUndefined();
       const again = await client.settle(payload, requirements);
-      expect(again.extensionResponses).toEqual(REPEAT);
-      expect(again).toEqual(duplicateOf(first));
+      // The resource hash stays inside the service.
+      const marker = { rail402: { settlement: { repeat: true, settledBy: "rail402" } } };
+      expect(again).toEqual({ ...duplicateOf(first), extensionResponses: marker });
 
       const exposition = await service.metrics.registry.metrics();
       expect(exposition).toContain(

@@ -25,14 +25,22 @@ function splitCase(text: string): string {
 
 /** Normalised, stopword-free, stemmed tokens. Identifiers like `get_weather_v2` split into words. */
 export function tokenize(text: string): string[] {
+  return tokensOf(text, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY);
+}
+
+/** The first `limit` tokens of `text`, leaving out those longer than `longest`. */
+function tokensOf(text: string, limit: number, longest: number): string[] {
   const words = splitCase(text.normalize("NFKC"))
     .toLowerCase()
     .split(/[^\p{L}\p{N}]+/u);
   const tokens: string[] = [];
   for (const word of words) {
+    if (tokens.length >= limit) break;
     if (word === "" || (word.length === 1 && !/\p{N}/u.test(word))) continue;
+    // Stemming a word this long costs more than the word can add; its stem is about as long.
+    if (word.length > longest * 2) continue;
     const token = /^\p{N}+$/u.test(word) ? word : stemmer(word);
-    if (!STOPWORDS.has(token)) tokens.push(token);
+    if (!STOPWORDS.has(token) && token.length <= longest) tokens.push(token);
   }
   return tokens;
 }
@@ -63,16 +71,16 @@ export const MAX_TOKEN_LENGTH = 40;
 
 /**
  * A field's tokens within its limits: the first ones, and none longer than MAX_TOKEN_LENGTH. Only the
- * start of the text that can hold them is read, so a huge field costs no more to index than a full one.
+ * start of the text that can hold them is read, so a huge field costs no more to index than a full one:
+ * it is cut again after normalization, which can turn one character into eighteen.
  */
 function bounded(text: string, field: Field): string[] {
   const limit = FIELD_TOKEN_LIMITS[field];
-  const kept: string[] = [];
-  for (const token of tokenize(text.slice(0, limit * 32))) {
-    if (kept.length >= limit) break;
-    if (token.length <= MAX_TOKEN_LENGTH) kept.push(token);
-  }
-  return kept;
+  const start = text
+    .slice(0, limit * 32)
+    .normalize("NFKC")
+    .slice(0, limit * 32);
+  return tokensOf(start, limit, MAX_TOKEN_LENGTH);
 }
 
 export interface SearchDocument {

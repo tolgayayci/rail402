@@ -1,5 +1,6 @@
 import type { Kysely } from "kysely";
 import { PostgresRateLimiter, PostgresUsageMeter, type Database } from "@rail402.dev/store-postgres";
+import type { CatalogStore, SettledPayment } from "@rail402.dev/bazaar";
 import type { UsageEvent, UsageMeter, UsageRow } from "./metering.ts";
 import type { KeyedRateLimiter } from "./rate-limit.ts";
 import { laneRouted } from "./discovery.ts";
@@ -26,9 +27,16 @@ export class NetworkRoutedLimiter implements KeyedRateLimiter {
   }
 
   takeLimit(key: string, perMinute: number): number | Promise<number> {
+    return this.limiterOf(key).takeLimit(key, perMinute);
+  }
+
+  giveBack(key: string, perMinute: number): void | Promise<void> {
+    return this.limiterOf(key).giveBack?.(key, perMinute);
+  }
+
+  private limiterOf(key: string): KeyedRateLimiter {
     const network = networkOfBucket(key);
-    const limiter = (network === undefined ? undefined : this.routes.get(network)) ?? this.fallback;
-    return limiter.takeLimit(key, perMinute);
+    return (network === undefined ? undefined : this.routes.get(network)) ?? this.fallback;
   }
 
   sweep(): void | Promise<void> {
@@ -54,6 +62,23 @@ export class NetworkRoutedMeter implements UsageMeter {
   usage(subject: string, days: number): Promise<UsageRow[]> {
     return this.fallback.usage(subject, days);
   }
+}
+
+/**
+ * A catalog store that queues the settlements of some networks through stores of their own (for pubnet:
+ * one on its own connection pool), so another network's load on the shared connections never loses one.
+ */
+export function queueRouted(fallback: CatalogStore, routes: ReadonlyMap<string, CatalogStore>): CatalogStore {
+  return new Proxy(fallback, {
+    get: (target, property) => {
+      if (property === "enqueueSettlement") {
+        return (payment: SettledPayment, graceMs: number) =>
+          (routes.get(payment.requirements.network) ?? target).enqueueSettlement(payment, graceMs);
+      }
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === "function" ? (value.bind(target) as unknown) : value;
+    },
+  });
 }
 
 /** The database-backed limiters and meter of the service, by connection pool. */
