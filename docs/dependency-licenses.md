@@ -17,7 +17,7 @@ exceptions flagged below. The policy is enforced on every CI run by `pnpm licens
 
 | Closure                                                                                                                                       | Packages |
 | --------------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| Service (the container image)                                                                                                                 | 103      |
+| Service (the container image)                                                                                                                 | 102      |
 | Outside the service: the published agent packages (SDK, MCP server, CLI, upto, safe-fetch) and workspace tools (conformance runs, evaluation) | 106      |
 | Development only (build, lint, test)                                                                                                          | 174      |
 | Contract contracts/stellar/upto (Rust)                                                                                                        | 216      |
@@ -102,7 +102,7 @@ Dual or compound licences (a permissive branch is always available):
 | apg-js                                     | 4.4.0   | BSD-2-Clause |
 | asynckit                                   | 0.4.0   | MIT          |
 | atomic-sleep                               | 1.0.0   | MIT          |
-| axios                                      | 1.20.0  | MIT          |
+| axios                                      | 1.22.0  | MIT          |
 | base32.js                                  | 0.1.0   | MIT          |
 | base64-js                                  | 1.5.1   | MIT          |
 | bignumber.js                               | 11.1.5  | MIT          |
@@ -133,7 +133,7 @@ Dual or compound licences (a permissive branch is always available):
 | has-symbols                                | 1.1.0   | MIT          |
 | has-tostringtag                            | 1.0.2   | MIT          |
 | hasown                                     | 2.0.4   | MIT          |
-| hono                                       | 4.13.16 | MIT          |
+| hono                                       | 4.13.26 | MIT          |
 | https-proxy-agent                          | 5.0.1   | MIT          |
 | ieee754                                    | 1.2.1   | BSD-3-Clause |
 | is-retry-allowed                           | 3.0.0   | MIT          |
@@ -152,7 +152,6 @@ Dual or compound licences (a permissive branch is always available):
 | pino                                       | 10.3.1  | MIT          |
 | process-warning                            | 5.1.0   | MIT          |
 | prom-client                                | 15.1.3  | Apache-2.0   |
-| proxy-from-env                             | 2.1.0   | MIT          |
 | quick-format-unescaped                     | 4.0.4   | MIT          |
 | real-require                               | 0.2.0   | MIT          |
 | real-require                               | 1.0.0   | MIT          |

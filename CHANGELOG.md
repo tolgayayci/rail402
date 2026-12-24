@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 — 2026-12-24
+
+Every npm package moves to 0.6.0.
 
 - **A payment's success is returned once.** `/settle` answers the success of a settled payment to one request, and
   refuses every other request for it, concurrent or later, with the new code `duplicate_settlement`, the
@@ -76,6 +78,8 @@
   caller over its own sponsor limit opens a ticket (`Rail402SponsorPartyLimited`) instead of a page, and the alert for a refused
   key file stays until a valid one is loaded (`rail402_access_keys_reload_failed`).
 - **Contract scripts** take an RPC URL with a key from a file (`--rpc-url-file`), and no secret on a command line.
+- **Dependencies:** `hono` 4.13.26 and `axios` 1.22.0, for new advisories in paths Rail402 does not use (the AWS Lambda
+  adapter and browser requests).
 - `pnpm pack:check` and the live agent run install and run registry packages in a sandbox that can write to one
   directory only. On pubnet the agent run needs it; the setting that let it start without one is gone.
 

@@ -1,6 +1,6 @@
 {
   "name": "@rail402.dev/service",
-  "version": "0.5.7",
+  "version": "0.6.0",
   "private": true,
   "description": "Rail402 HTTP service: x402 facilitator for Stellar.",
   "license": "Apache-2.0",

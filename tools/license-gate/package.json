@@ -1,6 +1,6 @@
 {
   "name": "@rail402.dev/license-gate",
-  "version": "0.5.7",
+  "version": "0.6.0",
   "private": true,
   "description": "Fail-closed dependency licence gate: permissive licences only, no copyleft anywhere.",
   "license": "Apache-2.0",

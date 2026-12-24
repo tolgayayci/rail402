@@ -1,1 +1,1 @@
-npm install -g @rail402.dev/mcp@0.5.7 @rail402.dev/cli@0.5.7
+npm install -g @rail402.dev/mcp@0.6.0 @rail402.dev/cli@0.6.0
