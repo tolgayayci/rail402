@@ -21,6 +21,8 @@ import {
   type Transaction,
 } from "@stellar/stellar-sdk";
 
+import { SIGNER_PLAN } from "../stellar-keys.ts";
+
 export type CustodyNetwork = "testnet" | "pubnet";
 
 export const PASSPHRASES: Readonly<Record<CustodyNetwork, string>> = {
@@ -28,14 +30,21 @@ export const PASSPHRASES: Readonly<Record<CustodyNetwork, string>> = {
   pubnet: Networks.PUBLIC,
 };
 
-/** Weights and thresholds: the hot key meets low and medium, only the cold key meets high. */
-export const SIGNER_PLAN = {
-  hotWeight: 10,
-  coldWeight: 20,
-  low: 1,
-  medium: 10,
-  high: 20,
-} as const;
+export { SIGNER_PLAN };
+
+/**
+ * The most the freeze may pay, in stroops (1 XLM). The network charges the ledger's clearing price, not
+ * this bid, and whoever holds the leaked seed can fill ledgers with bids of their own.
+ */
+export const FREEZE_FEE_STROOPS = "10000000";
+
+/** A maximum fee from the command line, in stroops: at least the network minimum, at most 100 XLM. */
+export function feeOf(value: string): string {
+  if (!/^\d{1,10}$/.test(value) || Number(value) < 100 || Number(value) > 1_000_000_000) {
+    throw new Error("the fee must be between 100 and 1000000000 stroops");
+  }
+  return String(Number(value));
+}
 
 export interface SignerSet {
   readonly masterWeight: number;
@@ -73,6 +82,8 @@ export interface Review {
   readonly network: CustodyNetwork;
   readonly passphrase: string;
   readonly source: string;
+  /** The most the transaction may pay, in stroops. */
+  readonly maxFee: string;
   readonly hash: string;
   readonly operations: readonly string[];
 }
@@ -82,6 +93,7 @@ export function reviewOf(tx: Transaction, network: CustodyNetwork): Review {
     network,
     passphrase: PASSPHRASES[network],
     source: tx.source,
+    maxFee: tx.fee,
     hash: transactionHash(tx),
     operations: tx.operations.map((op) => {
       const text = describeOperation(op);
@@ -111,6 +123,7 @@ export function reviewSummary(review: Review): string {
   return [
     `network     ${review.network} (${review.passphrase})`,
     `source      ${review.source}`,
+    `max fee     ${review.maxFee} stroops`,
     ...review.operations.map((line, index) => `operation ${index + 1} ${line}`),
     `tx hash     ${review.hash}`,
   ].join("\n");
@@ -203,7 +216,7 @@ export function buildFreeze(
   cold: SequencedAccount,
   sponsor: string,
   network: CustodyNetwork,
-  fee = "1000",
+  fee = FREEZE_FEE_STROOPS,
 ): Transaction {
   requireAccount("the cold treasury", cold.id);
   requireAccount("the sponsor", sponsor);

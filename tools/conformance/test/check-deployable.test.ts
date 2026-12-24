@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,11 +9,13 @@ import {
   deployProblems,
   gatherFacts,
   kitDigest,
+  signersProblem,
   splitSshTagSignature,
   verifySshTagSignature,
   type DeployFacts,
   type Runner,
 } from "../../../deploy/check-deployable.ts";
+import { REPO_ROOT } from "../src/evidence.ts";
 
 const DIGEST = `ghcr.io/owner/rail402@sha256:${"a".repeat(64)}`;
 const good: DeployFacts = {
@@ -36,7 +38,7 @@ describe("the deploy gate", () => {
 
   it("refuses an unsigned tag", () => {
     expect(deployProblems({ ...good, tagSignatureValid: false })).toEqual([
-      "tag v1.2.3 has no valid signature from a key in deploy/release-signers",
+      "tag v1.2.3 has no valid signature from a trusted release signer",
     ]);
     expect(deployProblems({ ...good, tagAnnotated: false })).toEqual(["tag v1.2.3 is not an annotated tag"]);
   });
@@ -103,6 +105,7 @@ describe("the deploy gate", () => {
 
   it("gathers its facts from git and the GitHub API", () => {
     const calls: string[] = [];
+    const CI_RUNS = `gh api repos/owner/rail402/actions/workflows/ci.yml/runs?head_sha=${good.head}&per_page=1 --jq [.workflow_runs[] | {status, conclusion}]`;
     const answers: Record<string, string | undefined> = {
       "git rev-parse HEAD": good.head,
       "git describe --exact-match --tags --match v* HEAD": "v1.2.3",
@@ -114,6 +117,7 @@ describe("the deploy gate", () => {
       "git status --porcelain": "",
       [`gh api repos/owner/rail402/commits/${good.head}/check-runs?per_page=100 --jq [.check_runs[] | {status, conclusion}]`]:
         '[{"status":"completed","conclusion":"success"}]',
+      [CI_RUNS]: '[{"status":"completed","conclusion":"success"}]',
       [`gh attestation verify oci://${DIGEST} --repo owner/rail402 --signer-workflow owner/rail402/.github/workflows/release.yml --source-ref refs/tags/v1.2.3 --source-digest ${good.head} --signer-digest ${good.head}`]:
         undefined,
     };
@@ -167,6 +171,20 @@ describe("the deploy gate", () => {
         attested(otherCommit),
       ).attestations,
     ).toEqual({ facilitator: false });
+    // Green check runs of something else do not stand in for a CI run of the commit.
+    for (const [runs, ci] of [
+      ["[]", "missing"],
+      ['[{"status":"completed","conclusion":"skipped"}]', "missing"],
+      ['[{"status":"in_progress","conclusion":null}]', "pending"],
+      ['[{"status":"completed","conclusion":"failure"}]', "failure"],
+      [undefined, "unknown"],
+    ] as const) {
+      const noCi: Runner = (command, args) => {
+        const line = [command, ...args].join(" ");
+        return line === CI_RUNS ? runs : answers[line];
+      };
+      expect(gatherFacts({ repo: "owner/rail402", images: {}, verifySignature }, noCi).ci).toBe(ci);
+    }
     // A tag object that origin does not have is refused, whatever the local signature says.
     answers["git ls-remote origin refs/tags/v1.2.3"] = `${"d".repeat(40)}\trefs/tags/v1.2.3`;
     expect(
@@ -176,6 +194,27 @@ describe("the deploy gate", () => {
     expect(
       gatherFacts({ repo: "owner/rail402", images: {}, fetch: false, verifySignature }, runner).tagOnOrigin,
     ).toBe(false);
+  });
+
+  it("does not take the signers from the checkout it judges", () => {
+    const checkout = mkdtempSync(join(tmpdir(), "rail402-gate-"));
+    try {
+      const own = join(checkout, "release-signers");
+      writeFileSync(own, "");
+      expect(signersProblem(own, checkout)).toContain(
+        "run this script from the release that is deployed now",
+      );
+      expect(signersProblem(RELEASE_SIGNERS, checkout)).toBeUndefined();
+      const script = join(REPO_ROOT, "deploy/check-deployable.ts");
+      const gate = spawnSync(process.execPath, [script, "--repo", "owner/rail402"], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+      });
+      expect(gate.status).toBe(1);
+      expect(gate.stderr).toContain("the release signers would come from the release being judged");
+    } finally {
+      rmSync(checkout, { recursive: true, force: true });
+    }
   });
 
   it("checks tag signatures against the committed release signers only", () => {

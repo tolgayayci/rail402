@@ -15,7 +15,7 @@
  * The run caps are net: XLM sent out of the treasury (fees, account reserves) minus XLM merged back,
  * and USDC sent out minus USDC swept back. A fully returned run therefore costs only its fees.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
@@ -444,14 +444,20 @@ function writeAtomic(path: string, file: LedgerFile): void {
   renameSync(temporary, path);
 }
 
-/** How long a lock may be held before it counts as abandoned by a process that died. */
+/** How long a lock without a holder's name counts as being taken, not as left by a process that died. */
 const STALE_LOCK_MS = 30_000;
 const LOCK_WAIT_MS = 20_000;
 const sleeper = new Int32Array(new SharedArrayBuffer(4));
 
-/** Runs `body` holding an exclusive lock file: created with O_EXCL, removed afterwards. */
-export function withLock<T>(path: string, body: () => T): T {
-  const deadline = Date.now() + LOCK_WAIT_MS;
+/**
+ * Runs `body` holding an exclusive lock file: created with O_EXCL, removed afterwards. The file names its
+ * holder. A lock whose holder died is taken over by one process at a time, under a second lock, after
+ * reading it again; a lock whose holder still runs is never taken, however old: two debits at once would
+ * lose one.
+ */
+export function withLock<T>(path: string, body: () => T, waitMs = LOCK_WAIT_MS): T {
+  const deadline = Date.now() + waitMs;
+  const holder = `${String(process.pid)} ${randomUUID()}`;
   for (;;) {
     let fd: number | undefined;
     try {
@@ -461,36 +467,56 @@ export function withLock<T>(path: string, body: () => T): T {
     }
     if (fd !== undefined) {
       try {
-        writeSync(fd, String(process.pid));
+        writeSync(fd, holder);
         return body();
       } finally {
         closeSync(fd);
-        unlinkSync(path);
+        // Its own lock only: one taken over meanwhile belongs to somebody else.
+        if (existsSync(path) && readFileSync(path, "utf8") === holder) unlinkSync(path);
       }
     }
-    if (abandoned(path)) {
-      try {
-        unlinkSync(path);
-      } catch {
-        // Another process removed it first.
-      }
-      continue;
+    if (abandoned(path) && removeAbandoned(path)) continue;
+    if (Date.now() > deadline) {
+      throw new LedgerError(
+        "ledger_locked",
+        `${path} stayed locked; if no run is using it, delete it and ${path}.takeover`,
+      );
     }
-    if (Date.now() > deadline) throw new LedgerError("ledger_locked", `${path} stayed locked`);
     Atomics.wait(sleeper, 0, 0, 5 + Math.floor(Math.random() * 10));
   }
 }
 
-/** A lock whose holder no longer runs, or that is older than any debit takes. */
+/** Removes an abandoned lock; false while another process is doing so. */
+function removeAbandoned(path: string): boolean {
+  const takeover = `${path}.takeover`;
+  let fd: number;
+  try {
+    fd = openSync(takeover, "wx", 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  }
+  try {
+    // Only the holder of the takeover lock removes, so what is read here is what is removed.
+    if (abandoned(path)) unlinkSync(path);
+    return true;
+  } finally {
+    closeSync(fd);
+    unlinkSync(takeover);
+  }
+}
+
+/** A lock whose holder no longer runs, or that never got its holder's name. */
 function abandoned(path: string): boolean {
   try {
-    const holder = Number(readFileSync(path, "utf8"));
+    const holder = Number(readFileSync(path, "utf8").split(" ")[0]);
     if (Number.isInteger(holder) && holder > 0) {
       try {
         process.kill(holder, 0);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+        return (error as NodeJS.ErrnoException).code === "ESRCH";
       }
+      return false;
     }
     return Date.now() - statSync(path).mtimeMs > STALE_LOCK_MS;
   } catch {

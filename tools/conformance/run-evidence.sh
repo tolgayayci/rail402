@@ -261,29 +261,36 @@ cleanup() {
   for pid in "${PIDS[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
   for pid in "${PIDS[@]}"; do wait "$pid" 2>/dev/null || true; done
   if $SCHEMA_CREATED; then
-    "${NODE[@]}" tools/conformance/src/evidence-db.ts drop "$DATABASE_URL_BASE" "$SCHEMA" || true
+    evidence_db "$DATABASE_URL_BASE" drop "$SCHEMA" || true
   fi
   if $BAZAAR_SCHEMA_CREATED; then
-    "${NODE[@]}" tools/conformance/src/evidence-db.ts drop "$DATABASE_URL_BASE" "$BAZAAR_SCHEMA" || true
+    evidence_db "$DATABASE_URL_BASE" drop "$BAZAAR_SCHEMA" || true
   fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
+# evidence_db <database url> <action> [schema]: the URL goes through the environment, not a command line.
+evidence_db() {
+  local url="$1"
+  shift
+  EVIDENCE_DATABASE_URL="$url" "${NODE[@]}" tools/conformance/src/evidence-db.ts "$@"
+}
+
 # Starts a Rail402 from this checkout named $1 on port $2, with sponsor seed $3 and the common settings
-# plus the given variables. The seed is exported inside the child's subshell, never passed as an
-# argument, so it does not appear in any process's command line.
+# plus the given variables. All of them are exported inside the child's subshell, never passed as
+# arguments, so neither the seed nor a database password appears in any process's command line.
 start_service() {
   local name="$1" port="$2" seed="$3"
   shift 3
   (
     export TESTNET_SPONSOR_SECRET="$seed"
-    exec env HOST=127.0.0.1 PORT="$port" NETWORKS=stellar:testnet \
+    export HOST=127.0.0.1 PORT="$port" NETWORKS=stellar:testnet \
       TESTNET_RPC_URL=https://soroban-testnet.stellar.org \
       TESTNET_ASSETS="$ASSETS" TESTNET_MAX_TX_FEE_STROOPS="$MAX_FEE" \
       ${TESTNET_UPTO_MAX_TX_FEE_STROOPS:+TESTNET_UPTO_MAX_TX_FEE_STROOPS="$TESTNET_UPTO_MAX_TX_FEE_STROOPS"} \
-      RATE_LIMIT_PER_MINUTE=0 LOG_LEVEL=info "$@" \
-      "${NODE[@]}" apps/rail402/src/main.ts
+      RATE_LIMIT_PER_MINUTE=0 LOG_LEVEL=info "$@"
+    exec "${NODE[@]}" apps/rail402/src/main.ts
   ) >"$OUT/service-$name.log" 2>&1 &
   PIDS+=("$!")
 }
@@ -313,7 +320,7 @@ fresh_sponsor() {
 
 if needs_service; then
   SPONSOR="$(tr -d '[:space:]' <"$RAIL402_SPONSOR_SECRET_FILE")"
-  "${NODE[@]}" tools/conformance/src/evidence-db.ts create "$DATABASE_URL_BASE" "$SCHEMA"
+  evidence_db "$DATABASE_URL_BASE" create "$SCHEMA"
   SCHEMA_CREATED=true
   DATABASE_URL="$(schema_url "$DATABASE_URL_BASE" "$SCHEMA")"
   say "starting two replicas over schema $SCHEMA"
@@ -337,7 +344,7 @@ if needs_service; then
   if wanted live-bazaar; then
     # Catalogs the run's own sellers on 127.0.0.1, and settles an upto zero off chain, which needs the
     # durable settlement ledger: a schema of its own.
-    "${NODE[@]}" tools/conformance/src/evidence-db.ts create "$DATABASE_URL_BASE" "$BAZAAR_SCHEMA"
+    evidence_db "$DATABASE_URL_BASE" create "$BAZAAR_SCHEMA"
     BAZAAR_SCHEMA_CREATED=true
     BAZAAR_SPONSOR="$(fresh_sponsor)"
     start_service bazaar "$((PORT + 2))" "$BAZAAR_SPONSOR" STORE=postgres \
@@ -485,7 +492,7 @@ if wanted concurrency; then
   done
 fi
 wanted fault-recovery &&
-  run fault-recovery "${NODE[@]}" $H/fault-recovery.ts --database "$DATABASE_URL_BASE" \
+  RAIL402_DATABASE_URL="$DATABASE_URL_BASE" run fault-recovery "${NODE[@]}" $H/fault-recovery.ts \
     --cases k0-exact,k1-exact,k3-exact,k0-upto,k1-upto "${WRITE[@]}"
 if wanted upstream-e2e; then
   run upstream-e2e "${NODE[@]}" $H/upstream-e2e.ts --x402 "$X402_CHECKOUT" --target local "${WRITE[@]}"
@@ -561,7 +568,7 @@ local_services() {
   curl -fsS -H 'content-type: application/json' \
     -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' "$TEST_RPC_URL" >/dev/null 2>&1 ||
     { say "   the local Stellar network does not answer at $TEST_RPC_URL (docker compose up)"; return 1; }
-  "${NODE[@]}" tools/conformance/src/evidence-db.ts ping "$TEST_DATABASE_URL" >/dev/null 2>&1 ||
+  evidence_db "$TEST_DATABASE_URL" ping >/dev/null 2>&1 ||
     { say "   Postgres does not answer at the test database URL"; return 1; }
 }
 if wanted ops; then

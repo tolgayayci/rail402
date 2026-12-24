@@ -1,9 +1,9 @@
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { LedgerError, RunLedger, planRun, type RunMaterial } from "../src/run-ledger.ts";
+import { LedgerError, RunLedger, planRun, withLock, type RunMaterial } from "../src/run-ledger.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "rail402-ledger-"));
 afterAll(() => {
@@ -79,6 +79,20 @@ describe("the run ledger", () => {
       spent: { xlmStroops: "1100", usdcBaseUnits: "900", settlements: 3 },
       returned: { xlmStroops: "200", usdcBaseUnits: "400" },
     });
+  });
+
+  it("takes over the lock of a dead process, never that of a live one", () => {
+    const lock = join(dir, "takeover.lock");
+    const dead = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(lock, `${String(dead)} token`);
+    expect(withLock(lock, () => "ran")).toBe("ran");
+    expect(existsSync(lock)).toBe(false);
+    // A live holder keeps it, however old the file is; the error names what to delete.
+    writeFileSync(lock, `${String(process.pid)} token`);
+    utimesSync(lock, new Date(0), new Date(0));
+    expect(code(() => withLock(lock, () => "ran", 300))).toBe("ledger_locked");
+    expect(readFileSync(lock, "utf8")).toBe(`${String(process.pid)} token`);
+    rmSync(lock);
   });
 
   it("never lets concurrent harness processes pass the run's cap together", async () => {

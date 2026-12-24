@@ -919,13 +919,13 @@ export class TreasuryFunder implements Funder {
       : `${this.label}/${role}/${String(n)}`;
   }
 
+  /** Whether the account is on the ledger; throws when it cannot be read, which proves nothing. */
   async #exists(address: string): Promise<boolean> {
-    try {
-      await this.net.server.getAccount(address);
-      return true;
-    } catch {
-      return false;
-    }
+    const key = xdr.LedgerKey.account(
+      new xdr.LedgerKeyAccount({ accountId: Keypair.fromPublicKey(address).xdrAccountId() }),
+    );
+    const { entries } = await this.net.server.getLedgerEntries(key);
+    return entries.length > 0;
   }
 
   async #hasTrustline(address: string): Promise<boolean> {
@@ -974,9 +974,22 @@ export class TreasuryFunder implements Funder {
         { newAccounts: 1, xlmStroops: BigInt(PUBNET_STARTING_BALANCE_XLM) * XLM },
         `creating ${address}`,
       );
-      await this.net.classic(this.keypair, [
-        Operation.createAccount({ destination: address, startingBalance: PUBNET_STARTING_BALANCE_XLM }),
-      ]);
+      // Marked before it is sent: a creation whose answer is lost may still land, and the sweep must then
+      // not take the account for one that was never made.
+      this.#existed.add(address);
+      this.ledger?.markSeen(address);
+      try {
+        await this.net.classic(this.keypair, [
+          Operation.createAccount({ destination: address, startingBalance: PUBNET_STARTING_BALANCE_XLM }),
+        ]);
+      } catch (error) {
+        // The run's own refusal (its cap, for one) comes before anything is sent: no account was made.
+        if (error instanceof ProfileError) {
+          this.#existed.delete(address);
+          this.ledger?.markClosed(address);
+        }
+        throw error;
+      }
     }
     this.#existed.add(address);
     // Persisted too, so a recovery sweep in a fresh process can make the same merged-away check.
@@ -1110,6 +1123,7 @@ export class TreasuryFunder implements Funder {
             const address = Address.fromScAddress(credentials.address()).toString();
             const signer = signers.find((candidate) => candidate.address === address);
             if (signer === undefined) throw new Error(`no signer for ${address}`);
+            assertInvocation(entry, operation);
             credentials.signatureExpirationLedger(expiration);
             return signer.sign(entry, this.net.passphrase);
           }),
@@ -1437,6 +1451,30 @@ export interface StartOptions {
   readonly runsDir?: string;
 }
 
+/** Refuses a facilitator the run would send its API key and payments to in the clear; loopback is local. */
+function requireHttps(url: string): void {
+  const parsed = URL.parse(url);
+  if (parsed?.protocol === "https:") return;
+  if (parsed?.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(parsed.hostname)) return;
+  throw new ProfileError("pubnet_target_missing", "a pubnet run needs its facilitator as an https URL");
+}
+
+/**
+ * Refuses to sign an authorization entry that is not exactly the call `operation` makes, without calls
+ * below it. The entries come from the RPC's simulation, and the signer holds a run's funds.
+ */
+export function assertInvocation(entry: xdr.SorobanAuthorizationEntry, operation: xdr.Operation): void {
+  const expected = new xdr.SorobanAuthorizedInvocation({
+    function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+      operation.body().invokeHostFunctionOp().hostFunction().invokeContract(),
+    ),
+    subInvocations: [],
+  });
+  if (!Buffer.from(entry.rootInvocation().toXDR()).equals(Buffer.from(expected.toXDR()))) {
+    throw new Error("the simulation asks to authorize something other than the run's own call");
+  }
+}
+
 /** The facilitator guard of this process, once a pubnet run started. */
 let guard: FacilitatorGuard | undefined;
 
@@ -1455,6 +1493,7 @@ export async function startRun(
 ): Promise<Funder> {
   if (profile.id === "testnet") return openFunder(net, profile, options.label ?? harness, options.usdc);
   const env = options.env ?? process.env;
+  for (const url of options.facilitators ?? []) requireHttps(url);
   if (profile.funding.kind !== "treasury") throw new ProfileError("pubnet_treasury_missing", "no treasury");
   const treasury = readTreasury(profile.funding.secretFile).publicKey();
   const material = runMaterial(profile, treasury, gitCommit().replace(/-dirty$/, ""));

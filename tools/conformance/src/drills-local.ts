@@ -1214,7 +1214,7 @@ async function signerRotation(
     sequence: (await context.net.server.getAccount(id)).sequenceNumber(),
   });
   const setup = buildSignerSetup(await sequence(leaked.publicKey()), cold.publicKey(), "testnet");
-  const offline = signEnvelope(setup.toXDR(), "stellar:testnet", leaked.secret());
+  const offline = signEnvelope(setup.toXDR(), "stellar:testnet", leaked.secret(), cold.publicKey());
   const setupResult = await context.net.submit(new Transaction(offline.signed, context.net.passphrase));
   // The freeze is prepared first; then whoever holds the leaked seed bumps the sponsor's sequence. The
   // freeze still applies: its source and fee payer is the cold account, not the sponsor.

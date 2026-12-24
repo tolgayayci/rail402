@@ -5,7 +5,7 @@
  * spend, with the codes the other pubnet harnesses use. The agent run's packages come from a stand-in
  * npm (fixtures/fake-npm.ts), so where the installed code runs, and what it sees, can be checked.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -13,7 +13,6 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,6 +20,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Keypair } from "@stellar/stellar-sdk";
 import { afterAll, describe, expect, it, type ExpectStatic } from "vitest";
+import { removeWork, sandboxAvailable } from "../src/agent-sandbox.ts";
 import { FAKE_FACILITATOR, FAKE_SELLER } from "./fixtures/fake-pubnet.ts";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -32,30 +32,14 @@ const dir = mkdtempSync(join(tmpdir(), "rail402-pubnet-live-"));
 const secretsDir = join(dir, "secrets");
 mkdirSync(secretsDir);
 afterAll(() => {
-  rmSync(dir, { recursive: true, force: true });
+  removeWork(dir);
 });
 
-/** Whether this host can give the agent process its own user, mount and PID namespaces. */
-function isolationAvailable(): boolean {
-  const probe = spawnSync(
-    "unshare",
-    [
-      "--user",
-      "--map-root-user",
-      "--mount",
-      "--propagation",
-      "private",
-      "--pid",
-      "--fork",
-      "--mount-proc",
-      "--",
-      "true",
-    ],
-    { stdio: "ignore" },
-  );
-  return probe.error === undefined && probe.status === 0;
-}
-const ISOLATION = isolationAvailable();
+/** Whether this host can run the sandbox a pubnet agent run needs. */
+const sandbox = sandboxAvailable({ root: ROOT, work: dir });
+const ISOLATION = sandbox.ok;
+// CI opens the namespaces the sandbox needs; without them these tests would be skipped unseen.
+if (!sandbox.ok && process.env["CI"] !== undefined) throw new Error(`no sandbox in CI: ${sandbox.reason}`);
 
 function secretFile(name: string, content: string): string {
   const path = join(secretsDir, name);
@@ -81,14 +65,6 @@ const SETTINGS: Record<string, string> = {
   PUBNET_UPTO_MAX_TX_FEE_STROOPS: "1000000",
   RAIL402_FACILITATOR_API_KEY_FILE: apiKey,
 };
-
-/**
- * SETTINGS for the agent runs: a host that cannot give the agent its own namespaces (a CI runner) uses
- * the documented opt-out, so these runs reach the steps they test; the isolation gate is tested below.
- */
-const AGENT_SETTINGS: Record<string, string> = ISOLATION
-  ? SETTINGS
-  : { ...SETTINGS, RAIL402_PUBNET_UNISOLATED_AGENT: "agent-runs-as-a-separate-os-user" };
 
 interface Request {
   readonly method: string;
@@ -237,37 +213,45 @@ describe.concurrent("the live Bazaar run on pubnet", () => {
 
 describe.concurrent("the live agent run on pubnet", () => {
   it("refuses a pubnet run without a deployed Bazaar and seller, before any request", async () => {
-    const run = await agent(AGENT_SETTINGS, []);
+    const run = await agent(SETTINGS, []);
     expect(run.status).not.toBe(0);
     expect(run.stderr).toContain("pubnet_target_missing");
     expect(run.requests).toEqual([]);
   });
 
-  it("plans the run and spends nothing without a confirmation; the key goes as a Bearer token", async () => {
-    const run = await agent(AGENT_SETTINGS);
-    expect(run.status).not.toBe(0);
-    expect(run.stderr).toMatch(/pubnet_run_unconfirmed: .*RAIL402_PUBNET_RUN_CONFIRM=[0-9a-f]{16}/);
-    expect(plannedRuns(run.runsDir).map((entry) => entry.state)).toEqual(["planned"]);
-    onlyFakes(run.requests);
-    expect(run.requests).toEqual([{ method: "POST", url: `${FAKE_FACILITATOR}/verify`, bearer: true }]);
-  });
+  it.skipIf(!ISOLATION)(
+    "plans the run and spends nothing without a confirmation; the key goes as a Bearer token",
+    async () => {
+      const run = await agent(SETTINGS);
+      expect(run.status).not.toBe(0);
+      expect(run.stderr).toMatch(/pubnet_run_unconfirmed: .*RAIL402_PUBNET_RUN_CONFIRM=[0-9a-f]{16}/);
+      expect(plannedRuns(run.runsDir).map((entry) => entry.state)).toEqual(["planned"]);
+      onlyFakes(run.requests);
+      expect(run.requests).toEqual([{ method: "POST", url: `${FAKE_FACILITATOR}/verify`, bearer: true }]);
+    },
+    30_000,
+  );
 
-  it("stops a confirmed run whose caps cannot fund the payer, before anything is installed or sent", async () => {
-    const tight = { ...AGENT_SETTINGS, RAIL402_PUBNET_MAX_SPEND_USDC: "0.04" };
-    const planned = await agent(tight);
-    const [run] = plannedRuns(planned.runsDir);
-    expect(run).toBeDefined();
-    const confirmed = await rehearse(
-      "live-agent",
-      ["--network", "pubnet", "--skip-build", "--bazaar", FAKE_FACILITATOR, "--seller", FAKE_SELLER],
-      { ...tight, RAIL402_PUBNET_RUN_CONFIRM: run?.id ?? "", RAIL402_PUBNET_RUNS_DIR: planned.runsDir },
-    );
-    expect(confirmed.status).not.toBe(0);
-    expect(confirmed.stderr).toContain("spend_cap_exceeded");
-    expect(confirmed.stderr).not.toContain("pack-check");
-    expect(plannedRuns(planned.runsDir).map((entry) => entry.state)).toEqual(["closed"]);
-    onlyFakes(confirmed.requests);
-  }, 30_000);
+  it.skipIf(!ISOLATION)(
+    "stops a confirmed run whose caps cannot fund the payer, before anything is installed or sent",
+    async () => {
+      const tight = { ...SETTINGS, RAIL402_PUBNET_MAX_SPEND_USDC: "0.04" };
+      const planned = await agent(tight);
+      const [run] = plannedRuns(planned.runsDir);
+      expect(run).toBeDefined();
+      const confirmed = await rehearse(
+        "live-agent",
+        ["--network", "pubnet", "--skip-build", "--bazaar", FAKE_FACILITATOR, "--seller", FAKE_SELLER],
+        { ...tight, RAIL402_PUBNET_RUN_CONFIRM: run?.id ?? "", RAIL402_PUBNET_RUNS_DIR: planned.runsDir },
+      );
+      expect(confirmed.status).not.toBe(0);
+      expect(confirmed.stderr).toContain("spend_cap_exceeded");
+      expect(confirmed.stderr).not.toContain("pack-check");
+      expect(plannedRuns(planned.runsDir).map((entry) => entry.state)).toEqual(["closed"]);
+      onlyFakes(confirmed.requests);
+    },
+    30_000,
+  );
 });
 
 /** What a stub's entry point found when it tried to reach the treasury-holding process through /proc. */
@@ -278,6 +262,8 @@ interface Attack {
   readonly treasurySeedRead: boolean;
   readonly memOpenable: boolean;
   readonly ownEnvHasTreasury: boolean;
+  readonly hostWrites: readonly string[];
+  readonly homeEntries: readonly string[];
 }
 
 /** One call of the stand-in npm, or one import of a stub it installed. */
@@ -290,28 +276,23 @@ interface Sighting {
   readonly attack?: Attack;
 }
 
-/** A directory whose `npm` is the stand-in, with its own log of what it and its stubs saw. */
-function fakeNpm(): { readonly bin: string; readonly sightings: () => Sighting[] } {
-  const id = String(counter++);
-  const bin = join(dir, `npm-${id}`);
-  const log = join(dir, `npm-${id}.jsonl`);
+/** A directory whose `npm` is the stand-in. It and its stubs report on standard error (`SIGHTING`). */
+function fakeNpm(): { readonly bin: string } {
+  const bin = join(dir, `npm-${String(counter++)}`);
   mkdirSync(bin);
   writeFileSync(
     join(bin, "npm"),
-    `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_NPM)} ${JSON.stringify(log)} "$@"\n`,
+    `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(FAKE_NPM)} "$@"\n`,
   );
   chmodSync(join(bin, "npm"), 0o755);
-  return {
-    bin,
-    sightings: () =>
-      existsSync(log)
-        ? readFileSync(log, "utf8")
-            .split("\n")
-            .filter((line) => line !== "")
-            .map((line) => JSON.parse(line) as Sighting)
-        : [],
-  };
+  return { bin };
 }
+
+const sightingsOf = (run: Rehearsal): Sighting[] =>
+  run.stderr
+    .split("\n")
+    .filter((line) => line.startsWith("SIGHTING "))
+    .map((line) => JSON.parse(line.slice("SIGHTING ".length)) as Sighting);
 
 /** What a run holds that the packages it installs, and npm, must never see. */
 const RUN_SECRETS = [
@@ -326,7 +307,7 @@ describe.concurrent("the packages the live agent run installs", () => {
   const sponsor = secretFile("sponsor.txt", Keypair.random().secret());
   /** A loopback RPC that refuses connections: the run stops there, after the install and the import. */
   const settings = (npm: { bin: string }) => ({
-    ...AGENT_SETTINGS,
+    ...SETTINGS,
     RAIL402_PUBNET_RPC_URLS: "https://127.0.0.1:9",
     RAIL402_SPONSOR_SECRET_FILE: sponsor,
     PATH: `${npm.bin}:${process.env["PATH"] ?? ""}`,
@@ -374,6 +355,10 @@ describe.concurrent("the packages the live agent run installs", () => {
       expect.soft(attack?.memOpenable, "memOpenable").toBe(false);
       expect.soft(attack?.ownEnvHasTreasury, "ownEnvHasTreasury").toBe(false);
       expect.soft(attack?.procPidCount ?? Infinity, "procPidCount").toBeLessThan(50);
+      // Nor can it change the checkout or anything else on the host, or find the operator's files.
+      expect.soft(attack?.hostWrites, "hostWrites").toEqual([]);
+      expect.soft(attack?.homeEntries, "homeEntries").not.toContain("secrets");
+      expect.soft(existsSync(join(ROOT, "planted-by-a-dependency"))).toBe(false);
     }
   }
 
@@ -383,49 +368,51 @@ describe.concurrent("the packages the live agent run installs", () => {
     const npm = fakeNpm();
     const run = await rehearse("live-agent", ["--skip-build", ...registry], settings(npm));
     expect(run.status).not.toBe(0);
-    contained(expect, run, npm.sightings(), []);
+    contained(expect, run, sightingsOf(run), []);
   }, 60_000);
 
-  it("on pubnet: npm without install scripts or secrets, and the SDK away from the treasury", async ({
-    expect,
-  }) => {
-    const npm = fakeNpm();
-    const env = settings(npm);
-    const planned = await agent(env);
-    const [planId] = plannedRuns(planned.runsDir).map((entry) => entry.id);
-    expect(planId).toBeDefined();
-    // As run-evidence.sh does: the planned run is claimed once, then every harness joins its ledger.
-    const claimed = await rehearse("pubnet-run", ["claim", "--run", planId ?? ""], {
-      ...env,
-      RAIL402_PUBNET_RUNS_DIR: planned.runsDir,
-    });
-    expect(claimed.status).toBe(0);
-    const ledger = join(planned.runsDir, planId ?? "", "ledger.json");
-    const run = await rehearse(
-      "live-agent",
-      [
-        "--network",
-        "pubnet",
-        "--skip-build",
-        "--bazaar",
-        FAKE_FACILITATOR,
-        "--seller",
-        FAKE_SELLER,
-        ...registry,
-      ],
-      {
+  it.skipIf(!ISOLATION)(
+    "on pubnet: npm without install scripts or secrets, and the SDK away from the treasury",
+    async ({ expect }) => {
+      const npm = fakeNpm();
+      const env = settings(npm);
+      const planned = await agent(env);
+      const [planId] = plannedRuns(planned.runsDir).map((entry) => entry.id);
+      expect(planId).toBeDefined();
+      // As run-evidence.sh does: the planned run is claimed once, then every harness joins its ledger.
+      const claimed = await rehearse("pubnet-run", ["claim", "--run", planId ?? ""], {
         ...env,
-        RAIL402_PUBNET_RUN_CONFIRM: planId ?? "",
-        RAIL402_PUBNET_LEDGER: ledger,
         RAIL402_PUBNET_RUNS_DIR: planned.runsDir,
-      },
-    );
-    expect(run.status).not.toBe(0);
-    // The run got as far as installing: its ledger was joined and its caps cover the payer.
-    expect(run.stderr).not.toMatch(/pubnet_run_unconfirmed|spend_cap_exceeded|pubnet_run_unknown/);
-    contained(expect, run, npm.sightings(), [ledger, planId ?? ""]);
-    expect(run.requests.filter((request) => new URL(request.url).pathname === "/settle")).toEqual([]);
-  }, 60_000);
+      });
+      expect(claimed.status).toBe(0);
+      const ledger = join(planned.runsDir, planId ?? "", "ledger.json");
+      const run = await rehearse(
+        "live-agent",
+        [
+          "--network",
+          "pubnet",
+          "--skip-build",
+          "--bazaar",
+          FAKE_FACILITATOR,
+          "--seller",
+          FAKE_SELLER,
+          ...registry,
+        ],
+        {
+          ...env,
+          RAIL402_PUBNET_RUN_CONFIRM: planId ?? "",
+          RAIL402_PUBNET_LEDGER: ledger,
+          RAIL402_PUBNET_RUNS_DIR: planned.runsDir,
+        },
+      );
+      expect(run.status).not.toBe(0);
+      // The run got as far as installing: its ledger was joined and its caps cover the payer.
+      expect(run.stderr).not.toMatch(/pubnet_run_unconfirmed|spend_cap_exceeded|pubnet_run_unknown/);
+      contained(expect, run, sightingsOf(run), [ledger, planId ?? ""]);
+      expect(run.requests.filter((request) => new URL(request.url).pathname === "/settle")).toEqual([]);
+    },
+    60_000,
+  );
 });
 
 describe.concurrent("the agent process isolation gate on pubnet", () => {
@@ -448,17 +435,8 @@ describe.concurrent("the agent process isolation gate on pubnet", () => {
     onlyFakes(run.requests);
   });
 
-  it("proceeds only with the documented opt-out that the agent runs as a separate OS user", async () => {
+  it("has no setting that lets it start without the sandbox", async () => {
     const run = await agent(base({ RAIL402_PUBNET_UNISOLATED_AGENT: "agent-runs-as-a-separate-os-user" }));
-    expect(run.status).not.toBe(0);
-    // The gate is passed; the run then plans and spends nothing, exactly as a confirmed-free run does.
-    expect(run.stderr).not.toContain("pubnet_agent_unisolated");
-    expect(run.stderr).toMatch(/pubnet_run_unconfirmed/);
-    expect(plannedRuns(run.runsDir).map((entry) => entry.state)).toEqual(["planned"]);
-  });
-
-  it("refuses a wrong opt-out value", async () => {
-    const run = await agent(base({ RAIL402_PUBNET_UNISOLATED_AGENT: "yes" }));
     expect(run.status).not.toBe(0);
     expect(run.stderr).toContain("pubnet_agent_unisolated");
     expect(plannedRuns(run.runsDir)).toEqual([]);

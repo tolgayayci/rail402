@@ -92,7 +92,8 @@ label silence nothing.
 | [Rail402NetworkHeld](#rail402networkheld)                           | Page                     | primary on-call                            | A network has not been serving payments for 5 minutes.                                                      |
 | [Rail402SponsorBalanceLow](#rail402sponsorbalancelow)               | Page (ticket on testnet) | key custodian (primary on-call on testnet) | A network's fee sponsor balance is below its readiness floor, or a pubnet sponsor below 100 XLM.            |
 | [Rail402SponsorBudgetNearlySpent](#rail402sponsorbudgetnearlyspent) | Ticket                   | primary on-call                            | More than 80% of a network's hourly sponsor budget is committed.                                            |
-| [Rail402SponsorGuardRefusing](#rail402sponsorguardrefusing)         | Page                     | primary on-call                            | The sponsor guard refused settlements.                                                                      |
+| [Rail402SponsorGuardRefusing](#rail402sponsorguardrefusing)         | Page                     | primary on-call                            | The sponsor guard refuses settlements for everyone.                                                         |
+| [Rail402SponsorPartyLimited](#rail402sponsorpartylimited)           | Ticket                   | primary on-call                            | One party keeps running into its own sponsor limit.                                                         |
 | [Rail402WastedFees](#rail402wastedfees)                             | Ticket                   | primary on-call                            | Settlements that failed on chain cost more than the hourly allowance.                                       |
 | [Rail402ChannelsExhausted](#rail402channelsexhausted)               | Page                     | primary on-call                            | Every channel account has been busy for 5 minutes.                                                          |
 | [Rail402ChannelLeaseTimeouts](#rail402channelleasetimeouts)         | Ticket                   | primary on-call                            | Settlements timed out waiting for a channel.                                                                |
@@ -271,17 +272,33 @@ Ticket · owner: primary on-call · fires after `5m` of `rail402_sponsor_budget_
 
 ### Rail402SponsorGuardRefusing
 
-Page · owner: primary on-call · fires after `0s` of `increase(rail402_sponsor_guard_refusals_total[10m]) > 0`
+Page · owner: primary on-call · fires after `0s` of `increase(rail402_sponsor_guard_refusals_total{reason=~"reserve\|budget\|balance_unknown\|limiter_unavailable"}[10m]) > 0`
 
-**Meaning.** Settlements were refused because the sponsor is below its reserve or the hourly budget is spent. Sellers see a retryable refusal.
+**Meaning.** Settlements were refused because the sponsor is below its reserve, its balance could not be read, the hourly budget is spent or the limiter's store does not answer. Sellers see a retryable refusal. A caller or payer over its own limit is reported by Rail402SponsorPartyLimited instead.
 
-**First step.** Read the `reason` label: reserve (fund the sponsor) or budget (find the spend).
+**First step.** Read the `reason` label: reserve (fund the sponsor), budget (find the spend), balance_unknown (the RPC) or limiter_unavailable (the database).
 
 **Escalation.** Key custodian for a reserve refusal.
 
 **Rollback.** None: nothing this deployment changed causes it; recover as below.
 
 **Recovery.** Top up, or wait for the hour to roll over after stopping the abusive caller.
+
+**Procedure.** [Sponsor depletion](#sponsor-depletion)
+
+### Rail402SponsorPartyLimited
+
+Ticket · owner: primary on-call · fires after `0s` of `increase(rail402_sponsor_guard_refusals_total{reason!~"reserve\|budget\|balance_unknown\|limiter_unavailable"}[1h]) > 100`
+
+**Meaning.** A caller, payer or recipient exceeded its own rate or budget many times in an hour. The limit works and nobody else is affected; it may be abuse, or a customer whose limit is too low.
+
+**First step.** Read the `reason` label, then find the party in the settlement logs.
+
+**Escalation.** none
+
+**Rollback.** None: nothing this deployment changed causes it; recover as below.
+
+**Recovery.** Raise the party's limit if the traffic is legitimate; otherwise leave it, or revoke its key.
 
 **Procedure.** [Sponsor depletion](#sponsor-depletion)
 
@@ -551,9 +568,9 @@ Ticket · owner: primary on-call · fires after `0s` of `increase(rail402_backgr
 
 ### Rail402AccessKeysReloadFailed
 
-Page · owner: primary on-call · fires after `0s` of `increase(rail402_access_keys_reload_failures_total[15m]) > 0`
+Page · owner: primary on-call · fires after `0s` of `rail402_access_keys_reload_failed == 1`
 
-**Meaning.** A changed access-key file was refused; the service keeps the last good set, so a revocation may not be in force.
+**Meaning.** A changed access-key file was refused; the service keeps the last good set, so a revocation may not be in force. The alert stays until a valid file is loaded.
 
 **First step.** Validate the key file with the configuration check; read the reload error in `/health/private`.
 
@@ -1003,7 +1020,9 @@ the security contact when the spend comes from a payment out of the sponsor acco
 Roll back to the previous release when a deploy causes a page, before looking for the cause.
 
 1. **Release.** Deploy the previous release through the same path and the same gate: its tag and its
-   images by the digests recorded at release time (`deploy/check-deployable.ts` checks them again). The
+   images by the digests recorded at release time. In the checkout of the previous release, run the
+   `deploy/check-deployable.ts` of the release that is deployed now: it checks them again and refuses to
+   take its signer list from the checkout it judges. The
    replicas restart one at a time while the other answers `/ready`, so a rollback causes no downtime. A
    deployment that keeps earlier releases installed can switch back to one without fetching it again.
 2. **Configuration.** When only a setting changed, put the previous file back (keep the previous copy of
@@ -1046,10 +1065,19 @@ down the time of the decision: the recovery time is measured from it.
      `INSERT INTO settlement_rewinds (reason) VALUES ('point-in-time recovery');`. A point from before the
      release that added the table has no table yet: step 4's migration creates it and records the restore
      itself (it counts any database migrated earlier than it as restored), so check it in step 5.
+     The recovery also brings back access keys revoked or replaced after the restore point. Where keys are
+     issued to signed-in accounts, start the replicas with `issuedKeys: off` in the key file, expire every
+     restored key as the owner role
+     (`UPDATE issued_access_keys SET expires_at = greatest(created_at + interval '1 microsecond', least(expires_at, now()));`),
+     apply the revocations made since the restore point again from your records, and only then set
+     `issuedKeys: on`; each account signs in for a new key. Keys in the key file are not affected.
    - **Logical dump.** `deploy/postgres/restore-dump.sh --owner <owner role> --app <runtime role> <dump>`
      replaces the `public` schema in one transaction (anything less than a complete restore rolls back and
      leaves the database as it was), creates every object as the owner, records the restore in
-     `settlement_rewinds` (creating the table for a dump older than it) and re-applies `grants.sql`. Without
+     `settlement_rewinds` (creating the table for a dump older than it) and re-applies `grants.sql`. Issued
+     access keys stay as the replaced database has them, so a key revoked or replaced after the dump stays
+     dead; into a database without any (a new server, migrated or not), every restored one expires, the script says so, and
+     the revocations made since the dump have to be applied again from your records before accounts sign in. Without
      the role options every object belongs to the connecting superuser, as in a one-role setup. On a new
      database server, create the roles first (`roles.sql`, then `grants.sql`).
    - **Explorer.** Restore its dump the same way into its own database, as its owner, then run its

@@ -8,6 +8,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -45,8 +46,11 @@ const server = http.createServer((req, res) => {
     setTimeout(() => req.socket.destroy(), 50);
     return;
   }
-  res.writeHead(200, { "content-type": "text/plain" });
-  res.end(req.url === "/ready" ? "ready" : process.env.NAME);
+  // As the service does, a request with a body is answered once the body is complete.
+  req.resume().on("end", () => {
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end(req.url === "/ready" ? "ready" : process.env.NAME);
+  });
 });
 server.listen(8080);
 process.on("SIGTERM", () => server.close(() => process.exit(0)));
@@ -191,16 +195,20 @@ describe("the proxy example in front of two replicas", () => {
 
   it("serves every request while one replica restarts", async () => {
     const results: number[] = [];
+    let slowest = 0;
     const state = { running: true };
     const load = (async () => {
       while (state.running) {
+        const asked = Date.now();
         results.push((await get()).status);
+        slowest = Math.max(slowest, Date.now() - asked);
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
     })();
     docker("stop", "--time", "10", names.a);
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     docker("start", names.a);
+    while (results.length <= 5) await new Promise((resolve) => setTimeout(resolve, 100));
     // The restarted replica returns to rotation once its /ready answers.
     for (let attempt = 0; attempt < 40; attempt += 1) {
       if ((await get()).body === "facilitator-a") break;
@@ -209,8 +217,39 @@ describe("the proxy example in front of two replicas", () => {
     state.running = false;
     await load;
     expect(results.length).toBeGreaterThan(5);
+    // A request that met the stopped replica moved on; it did not wait for the health check.
+    expect(slowest).toBeLessThan(5_000);
     expect(results.filter((status) => status !== 200)).toEqual([]);
   }, 120_000);
+
+  it("keeps both replicas in rotation after malformed and aborted uploads", async () => {
+    /** Sends raw bytes and closes, as a broken or hostile client does. */
+    const send = (bytes: string) =>
+      new Promise<void>((resolve) => {
+        const socket = connect(port, "127.0.0.1", () => {
+          socket.write(bytes);
+          setTimeout(() => socket.destroy(), 100);
+        });
+        socket.on("error", () => undefined);
+        socket.on("data", () => undefined);
+        socket.on("close", () => {
+          resolve();
+        });
+      });
+    const head = "POST /settle HTTP/1.1\r\nHost: testnet.example.com\r\nContent-Type: application/json\r\n";
+    for (let i = 0; i < 4; i += 1) {
+      await send(`${head}Transfer-Encoding: chunked\r\n\r\nZZ\r\nnot a chunk\r\n`);
+      await send(`${head}Transfer-Encoding: chunked\r\n\r\n400\r\n{"cut`);
+      await send(`${head}Content-Length: 5000\r\n\r\n{"cut`);
+    }
+    const seen = new Set<string>();
+    for (let i = 0; i < 10; i += 1) {
+      const answer = await get();
+      expect(answer.status).toBe(200);
+      seen.add(answer.body);
+    }
+    expect([...seen].sort()).toEqual(["facilitator-a", "facilitator-b"]);
+  }, 30_000);
 
   it("keeps the API key and the payment headers out of the access log", () => {
     const combined = caddyOutput();

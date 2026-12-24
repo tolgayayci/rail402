@@ -9,6 +9,9 @@
 #            SEP-55 `source_repo` metadata, by the official stellar-cli release binary on the image's
 #            Rust toolchain. A tagged release on GitHub produces the same bytes and attests them.
 
+# A failed command inside "$(...)" stops the script too: build_source runs in one.
+shopt -s inherit_errexit
+
 # stellar-cli 28.0.0 on rust 1.98.0, linux/amd64 (a single-architecture manifest, as SEP-58 requires).
 BUILD_IMAGE="docker.io/stellar/stellar-cli:28.0.0-rust1.98.0-slim-trixie-amd64-0@sha256:3901802ef2324ff9563a50995279818ca4b98938b45e1dab0e1e7c5d69adb5a9"
 # Every run names the image's platform, so an arm64 host runs it under emulation (slower, same bytes)
@@ -67,6 +70,13 @@ fail() {
 }
 
 sha256() { sha256sum "$1" | cut -d' ' -f1; }
+
+# read_url_file <file>: the URL a file holds. An RPC URL may embed a provider key, so it is read from a file
+# and handed on through the environment or standard input, never on a command line.
+read_url_file() {
+  [[ -r "$1" ]] || fail "cannot read $1"
+  tr -d '[:space:]' <"$1"
+}
 
 # export_source <git-rev|""> <dest>: copies the crate's build inputs into <dest>. With a revision,
 # the committed files are exported; without one, the working tree's tracked and untracked
@@ -156,20 +166,22 @@ release_cli() {
 build_source() {
   local src="$1" out="$2" source_sha
   mkdir -p "$out"
-  archive_source "$src" "$out/source.tar.gz"
+  # The archive leaves these two out, so nothing committed under them may reach the build.
+  rm -rf "$src/target" "$src/test_snapshots"
+  archive_source "$src" "$out/source.tar.gz" || fail "cannot archive $src"
   source_sha="$(sha256 "$out/source.tar.gz")"
   if [[ "$CONTRACT_RECIPE" == "release" ]]; then
     local cli
-    cli="$(release_cli)"
+    cli="$(release_cli)" || fail "cannot get stellar-cli $RELEASE_CLI_VERSION"
     in_image "$src" --volume "$cli:/opt/release/stellar:ro" --entrypoint /opt/release/stellar -- \
       contract build "${RELEASE_OPT[@]}" --package "$(crate_field name "$src/Cargo.toml")" \
-      --meta "source_repo=$SOURCE_REPO" >&2
+      --meta "source_repo=$SOURCE_REPO" >&2 || fail "the build of $CONTRACT_NAME failed"
   else
     in_image "$src" -- contract build "$BUILD_OPT" \
       --meta "bldimg=$BUILD_IMAGE" \
       --meta "bldopt=$BUILD_OPT" \
-      --meta "source_sha256=$source_sha" >&2
+      --meta "source_sha256=$source_sha" >&2 || fail "the build of $CONTRACT_NAME failed"
   fi
-  cp "$src/target/wasm32v1-none/release/$CONTRACT_WASM" "$out/$CONTRACT_WASM"
+  cp "$src/target/wasm32v1-none/release/$CONTRACT_WASM" "$out/$CONTRACT_WASM" || fail "the build wrote no $CONTRACT_WASM"
   printf '%s\n' "$source_sha"
 }

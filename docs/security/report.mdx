@@ -3143,7 +3143,7 @@ Sign-up issues one key per GitHub account older than KEY_SIGNUP_MIN_ACCOUNT_AGE_
 
 **Accepted** by the release approver on 2026-11-09. GitHub accounts of a minimum age are a cost to obtain in number, and every path to sponsored fees stays capped: per key, per hour of new keys, and per network.
 
-- At most KEY_SIGNUP_PER_HOUR keys are issued per hour across the service, replacements included.
+- At most KEY_SIGNUP_PER_HOUR accounts are given a first key per hour, and every issued key together shares KEY_SIGNUP_TOTAL_SPONSOR_BUDGET_XLM_PER_HOUR.
 - Each key's settlements are limited to its own hourly fee budget, and the network's hourly budget caps all of them.
 - The operator revokes an account with keys issued revoke, which also refuses it another key, or switches all issued keys off with issuedKeys: off in the key file.
 

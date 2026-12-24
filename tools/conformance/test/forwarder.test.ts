@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { createServer, type Server } from "node:http";
+import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -131,6 +131,39 @@ describe("forwarder", () => {
         "forwarded",
         "forwarded",
       ]);
+    } finally {
+      await forwarder.close();
+    }
+  });
+
+  it("serves its own run only, and sends requests nowhere but to its facilitator", async () => {
+    const forwarder = await startForwarder({ target: upstreamUrl });
+    /** The status of a raw request: fetch normalizes paths and sets the Host header itself. */
+    const raw = (path: string, host?: string) =>
+      new Promise<number>((resolve, reject) => {
+        const { hostname, port } = new URL(forwarder.url);
+        const headers = host === undefined ? {} : { host };
+        httpRequest({ hostname, port, path, headers }, (response) => {
+          response.resume();
+          resolve(response.statusCode ?? 0);
+        })
+          .on("error", reject)
+          .end();
+      });
+    try {
+      const { origin, pathname: own } = new URL(forwarder.url);
+      const before = received.length;
+      // Another process on the machine knows the port, not the random segment.
+      expect((await fetch(`${origin}/settle`, { method: "POST", body: "{}" })).status).toBe(404);
+      expect(await raw(`${own}/supported`, "rebound.example")).toBe(404);
+      expect(await raw(`${upstreamUrl}/supported`)).toBe(404);
+      expect(received.length).toBe(before);
+      // A path that would resolve to another host is only a path of the facilitator.
+      for (const path of ["//other.example/x", "/http://other.example/x"]) {
+        expect(await raw(`${own}${path}`)).toBe(200);
+        expect(received.at(-1)?.path).toBe(path);
+      }
+      expect(forwarder.exchanges.every((exchange) => !exchange.path.includes(own))).toBe(true);
     } finally {
       await forwarder.close();
     }

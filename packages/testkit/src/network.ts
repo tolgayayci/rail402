@@ -396,6 +396,16 @@ export class LocalNetwork {
     if (assembled.simulation !== undefined && rpc.Api.isSimulationError(assembled.simulation)) {
       throw new Error(`client simulation failed: ${assembled.simulation.error}`);
     }
+    const operation = assembled.built?.operations[0];
+    const entries = operation?.type === "invokeHostFunction" ? (operation.auth ?? []) : [];
+    for (const entry of entries) {
+      assertOwnTransfer(entry, {
+        contract: requirements.asset,
+        from: payer.publicKey(),
+        to: requirements.payTo,
+        amount: requirements.amount,
+      });
+    }
     await assembled.signAuthEntries({ address: payer.publicKey(), signAuthEntry, expiration });
     await assembled.simulate();
     const built = assembled.built;
@@ -428,6 +438,39 @@ export function requirementsFor(
     maxTimeoutSeconds,
     extra: { areFeesSponsored: true },
   };
+}
+
+/**
+ * Refuses an authorization entry that is not exactly the transfer the test kit asked for. The entries
+ * come from the RPC's simulation, so without this a dishonest RPC or token could have a test key sign
+ * something else.
+ */
+export function assertOwnTransfer(
+  entry: xdr.SorobanAuthorizationEntry,
+  transfer: {
+    readonly contract: string;
+    readonly from: string;
+    readonly to: string;
+    readonly amount: string;
+  },
+): void {
+  const expected = new xdr.SorobanAuthorizedInvocation({
+    function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+      new xdr.InvokeContractArgs({
+        contractAddress: Address.fromString(transfer.contract).toScAddress(),
+        functionName: "transfer",
+        args: [
+          nativeToScVal(transfer.from, { type: "address" }),
+          nativeToScVal(transfer.to, { type: "address" }),
+          nativeToScVal(transfer.amount, { type: "i128" }),
+        ],
+      }),
+    ),
+    subInvocations: [],
+  });
+  if (!Buffer.from(entry.rootInvocation().toXDR()).equals(Buffer.from(expected.toXDR()))) {
+    throw new Error("the simulation asks to authorize something other than the transfer");
+  }
 }
 
 export function strkeyOf(address: xdr.ScAddress): string {

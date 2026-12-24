@@ -393,7 +393,11 @@ async function startChallengeSeller(options: McpAuditOptions): Promise<Challenge
     "/denied": () => option({ payTo: state.denied }),
   };
   const server: Server = createServer((request, response) => {
-    const path = new URL(request.url ?? "/", "http://seller").pathname;
+    const path = URL.parse(request.url ?? "/", "http://seller")?.pathname;
+    if (path === undefined) {
+      response.writeHead(400).end();
+      return;
+    }
     const build = routes[path];
     if (build !== undefined) {
       const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}${path}`;

@@ -1,11 +1,14 @@
 /**
  * The release gate a production deploy runs before it changes anything: it refuses unless the checkout
- * is exactly a release tag signed by a key in `deploy/release-signers`, the same tag object is on
+ * is exactly a release tag signed by a trusted release signer, the same tag object is on
  * origin, the commit is on origin/main, the working tree is clean, CI passed for that commit, and every
  * image is named by its digest and carries a build attestation from the release workflow for that tag.
  *
- *   node deploy/check-deployable.ts --repo owner/name --image facilitator=ghcr.io/owner/name@sha256:… \
- *     [--image explorer=…] [--image mcp=…] [--require facilitator --require explorer …] [--kit DIR] [--fetch]
+ * Run it in the new checkout, from the release that is deployed now, whose signer list counts:
+ *
+ *   node <deployed release>/deploy/check-deployable.ts --repo owner/name --image facilitator=ghcr.io/owner/name@sha256:… \
+ *     [--image explorer=…] [--image mcp=…] [--require facilitator --require explorer …] \
+ *     [--signers FILE] [--kit DIR] [--fetch]
  *
  * Exit 0 when deployable; exit 1 with one line per problem otherwise. It reads git and the GitHub API
  * (through `gh`), and writes nothing. With `--kit DIR` it also prints the digest of a deploy kit kept
@@ -13,14 +16,20 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-/** The release signers, in ssh-keygen's allowed_signers format. */
+/**
+ * The release signers, in ssh-keygen's allowed_signers format: the list next to this script. The script
+ * must therefore run from a release that is already trusted, not from the checkout it judges, whose list
+ * whoever pushed it chose (`signersProblem`).
+ */
 export const RELEASE_SIGNERS = fileURLToPath(new URL("release-signers", import.meta.url));
+/** The workflow whose run for HEAD proves that CI ran at all. */
+export const CI_WORKFLOW = "ci.yml";
 /** The workflow whose attestations a deployable image must carry. */
 export const RELEASE_WORKFLOW = ".github/workflows/release.yml";
 
@@ -59,7 +68,7 @@ export function deployProblems(facts: DeployFacts, required: readonly string[] =
     if (!RELEASE_TAG.test(facts.tag)) problems.push(`tag ${facts.tag} is not a vX.Y.Z release tag`);
     if (!facts.tagAnnotated) problems.push(`tag ${facts.tag} is not an annotated tag`);
     if (!facts.tagSignatureValid)
-      problems.push(`tag ${facts.tag} has no valid signature from a key in deploy/release-signers`);
+      problems.push(`tag ${facts.tag} has no valid signature from a trusted release signer`);
     if (!facts.tagOnOrigin) problems.push(`tag ${facts.tag} is not on origin, or origin's tag differs`);
   }
   if (!facts.onOriginMain) problems.push("HEAD is not on origin/main");
@@ -204,10 +213,21 @@ export function gatherFacts(options: GatherOptions, runner: Runner = run): Deplo
     "--jq",
     "[.check_runs[] | {status, conclusion}]",
   ]);
+  // Green check runs prove nothing when CI itself never ran for the commit: another workflow, or an app,
+  // may have reported them. So the CI workflow's own newest run for HEAD must have succeeded too.
+  const runs = runner("gh", [
+    "api",
+    `repos/${options.repo}/actions/workflows/${CI_WORKFLOW}/runs?head_sha=${head}&per_page=1`,
+    "--jq",
+    "[.workflow_runs[] | {status, conclusion}]",
+  ]);
   let ci: CiStatus = "unknown";
-  if (checks !== undefined) {
+  if (checks !== undefined && runs !== undefined) {
     try {
-      ci = ciStatusOf(JSON.parse(checks) as CheckRun[]);
+      const workflow = ciStatusOf(JSON.parse(runs) as CheckRun[]);
+      const newest = (JSON.parse(runs) as CheckRun[])[0];
+      const all = ciStatusOf(JSON.parse(checks) as CheckRun[]);
+      ci = workflow !== "success" ? workflow : newest?.conclusion !== "success" ? "missing" : all;
     } catch {
       ci = "unknown";
     }
@@ -281,6 +301,20 @@ export function kitDigest(directory: string): string {
   return `sha256:${createHash("sha256").update(listing).digest("hex")}`;
 }
 
+/**
+ * Why `signers` may not decide who signs the checkout at `checkout`; undefined when it may. A list inside
+ * the checkout is the candidate's own: whoever could push to main could have added a key to it.
+ */
+export function signersProblem(signers: string, checkout: string): string | undefined {
+  const inside = relative(realpathSync(checkout), realpathSync(signers));
+  if (inside.startsWith("..") || isAbsolute(inside)) return undefined;
+  return (
+    "the release signers would come from the release being judged; run this script from the release that is " +
+    "deployed now (node <deployed release>/deploy/check-deployable.ts, in the new checkout), or name a " +
+    "pinned copy with --signers <file>"
+  );
+}
+
 function main(): void {
   const { values } = parseArgs({
     options: {
@@ -288,12 +322,13 @@ function main(): void {
       image: { type: "string", multiple: true, default: [] },
       require: { type: "string", multiple: true, default: [] },
       kit: { type: "string" },
+      signers: { type: "string" },
       fetch: { type: "boolean", default: false },
     },
   });
   if (values.repo === undefined) {
     process.stderr.write(
-      "usage: check-deployable.ts --repo owner/name --image name=ref@sha256:… [--require name] [--kit dir] [--fetch]\n",
+      "usage: check-deployable.ts --repo owner/name --image name=ref@sha256:… [--require name] [--signers file] [--kit dir] [--fetch]\n",
     );
     process.exit(2);
   }
@@ -306,7 +341,13 @@ function main(): void {
     }
     images[entry.slice(0, at)] = entry.slice(at + 1);
   }
-  const facts = gatherFacts({ repo: values.repo, images, fetch: values.fetch });
+  const signers = values.signers ?? RELEASE_SIGNERS;
+  const untrusted = signersProblem(signers, run("git", ["rev-parse", "--show-toplevel"]) ?? process.cwd());
+  if (untrusted !== undefined) {
+    process.stderr.write(`not deployable: ${untrusted}\n`);
+    process.exit(1);
+  }
+  const facts = gatherFacts({ repo: values.repo, images, fetch: values.fetch, signers });
   const problems = deployProblems(facts, values.require);
   for (const problem of problems) process.stderr.write(`not deployable: ${problem}\n`);
   if (problems.length > 0) process.exit(1);

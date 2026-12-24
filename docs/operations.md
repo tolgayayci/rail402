@@ -92,10 +92,13 @@ treasury** account, kept offline on a hardware wallet, funds it and controls it.
      transaction (`xdr …`); save the XDR to a file and carry it to the offline machine (with
      `--sequence <the sponsor's sequence>` the command needs no network either);
    - on the offline machine, with the same checked `stellar-keys.ts` and Node image as step 1,
-     `node stellar-keys.ts --sign-xdr setup.xdr --with pubnet-sponsor.key --network stellar:pubnet` prints
-     the source account, the transaction hash and the signed transaction. It uses only Node's own
-     crypto, refuses a key file tagged for another network and an envelope that is already signed. Check
-     that the source and the hash match the review;
+     `node stellar-keys.ts --sign-xdr setup.xdr --with pubnet-sponsor.key --cold G… --network stellar:pubnet`
+     prints what it signs, the transaction hash and the signed transaction. Type the cold address from the
+     custodian's own record, not from the file that crossed over: the tool signs only the setup for exactly
+     that cold key, from the key file's own account, with the planned weights and thresholds, a bounded fee
+     and an expiry, and refuses every other transaction, so a compromised networked machine cannot have a
+     different one signed. It uses only Node's own crypto, and refuses a key file tagged for another network
+     and an envelope that is already signed. Check that the hash matches the review;
    - carry only the signed XDR back and submit it (for example `curl -d tx=<xdr>
 https://horizon.stellar.org/transactions`).
 
@@ -136,7 +139,9 @@ make. The cold treasury is the transaction's source and fee payer, and only the 
 sponsor, so the freeze does not use the sponsor's sequence number: the leaked seed cannot make it fail
 by submitting its own transactions or bumping the sponsor's sequence. Once it applies, the leaked seed
 can no longer pay, sponsor or fee-bump from the account, and the service with that seed stops settling,
-so rotate next (below).
+so rotate next (below). The transaction may pay up to 1 XLM (`--fee <stroops>` sets another maximum): the
+network charges the ledger's clearing price, not the maximum, and a low bid could be crowded out by whoever
+holds the leaked seed.
 
 What the holder of the leaked seed can still do is spend the hot balance until the freeze applies:
 payments and transactions it submits before the freeze, or earlier in the same ledger, go through. A
@@ -579,6 +584,7 @@ counts: set `METRICS_TOKEN_SHA256` on any deployment whose `/metrics` is reachab
 | `rail402_sponsor_budget_used_ratio`             | `network`                                            | Fees committed in the last hour as a share of `MAX_SPONSOR_SPEND_XLM_PER_HOUR` (1 = spent); private for pubnet                                                                                                                                                                                                                                                                                                                                                 |
 | `rail402_access_sponsor_committed_stroops`      | `network`, `key_id`                                  | Fees each access key with a sponsor budget committed in the last hour; private                                                                                                                                                                                                                                                                                                                                                                                 |
 | `rail402_access_keys`                           | `network`, `state`                                   | Access keys per network and state (`active`, `expired`, `revoked`)                                                                                                                                                                                                                                                                                                                                                                                             |
+| `rail402_access_keys_reload_failed`             |                                                      | 1 while the `API_KEYS_FILE` on disk is refused and the previous keys stay in force; back to 0 once a valid file is loaded                                                                                                                                                                                                                                                                                                                                      |
 | `rail402_access_keys_reload_failures_total`     |                                                      | Changes to `API_KEYS_FILE` that failed validation; the previous keys stay in force                                                                                                                                                                                                                                                                                                                                                                             |
 | `rail402_discovery_rate_limited_total`          | `route`                                              | Discovery requests refused with `429` by a per-client limit, the cost limit or the share of a lane one client may hold at once (`DISCOVERY_MAX_IN_FLIGHT_PER_CLIENT`), by route (`/discovery/search`, `/discovery/resources`, `/discovery/resources/:id`, `/discovery/resources/:id/versions`)                                                                                                                                                                 |
 | `rail402_discovery_shed_total`                  | `route`, `reason`                                    | Discovery requests refused with `503` under load, by route and reason: `admission` (every slot and queue place was taken, or the wait in the queue ran out; `discovery_overloaded`), `database_busy` (no connection of the discovery pool within `DISCOVERY_DATABASE_ACQUIRE_TIMEOUT_MS`, or a read cut by its statement timeout; `discovery_overloaded`), `database_unavailable` (`discovery_catalog_unavailable`)                                            |
@@ -863,7 +869,8 @@ transaction: with `--owner` and `--app` it creates the dump's objects as the own
 
 Run migrations and requests as two different Postgres roles, neither of them a superuser.
 [`deploy/postgres/roles.sql`](https://github.com/tolgayayci/rail402/blob/main/deploy/postgres/roles.sql),
-run once with `psql` as a superuser, creates an **owner** role that owns the schema and runs the
+run once with `psql` as a superuser and the two passwords in its environment (`OWNER_PASSWORD`, `APP_PASSWORD`; a
+command line is readable by every user of the machine), creates an **owner** role that owns the schema and runs the
 migrations, and a **runtime** role. It revokes the database from `PUBLIC`, keeps both roles out of the
 `postgres` and `template1` databases, and hands tables that already exist, for example from an earlier setup
 that used one superuser role, to the owner.
@@ -1020,12 +1027,18 @@ To cut a release:
 A production deploy runs `deploy/check-deployable.ts` before it changes anything:
 
 ```sh
-node deploy/check-deployable.ts --repo <owner>/<repo> --fetch \
+# in the checkout of the new release
+node <deployed release>/deploy/check-deployable.ts --repo <owner>/<repo> --fetch \
   --image facilitator=ghcr.io/<owner>/<repo>@sha256:<digest> \
   --image explorer=ghcr.io/<owner>/<repo>-explorer@sha256:<digest> \
   --image mcp=ghcr.io/<owner>/<repo>-mcp@sha256:<digest> \
   --require facilitator --require explorer --require mcp [--kit <deploy kit directory>]
 ```
+
+Run the script of the release that is deployed now, in the checkout of the new one: the signers it trusts are
+those of the `deploy/release-signers` next to it, and it refuses to take them from the checkout it judges,
+whose list anyone who can push to `main` could have changed. For the first deploy, or to pin the list
+elsewhere, name a copy you checked yourself with `--signers <file>`.
 
 It refuses (exit 1, one line per reason) unless HEAD is exactly a `vX.Y.Z` tag that is annotated and
 signed with an SSH key listed in
@@ -1034,7 +1047,8 @@ signature is checked with `ssh-keygen -Y verify` against that file alone, in the
 tag verification is not used, because git picks the verifier from the signature block and would check an
 OpenPGP-signed tag against the operator's keyring, where a key of unknown trust passes. A tag signed with
 OpenPGP or X.509, or carrying a second signature block, is refused. Further, origin has the same tag object,
-HEAD is on `origin/main`, the working tree is clean, every GitHub check run for the commit finished green,
+HEAD is on `origin/main`, the working tree is clean, the CI workflow ran for the commit and succeeded, every
+other GitHub check run for it finished green,
 every image is named by digest and passes `gh attestation verify` for the release workflow
 (`--signer-workflow <repo>/.github/workflows/release.yml`) run for that tag (`--source-ref refs/tags/<tag>`)
 from the signed commit, both as the build's source and as the workflow file that ran (`--source-digest` and
@@ -1049,7 +1063,8 @@ recomputes it over the files that arrived and records it with the release; two d
 compared, and the files behind a recorded digest identified. Review such files the way the release
 itself is reviewed. The service logs a digest of each network's effective settings at startup (`network
 settings loaded`), and `check-config` prints the same digest before a deploy.
-A new release signer is added to `deploy/release-signers` in a reviewed commit before it signs a tag.
+A new release signer is added to `deploy/release-signers` in a reviewed commit, and that commit is released and
+deployed with an existing signer's tag before the new one signs.
 Branch protection for `main` and the signing requirement are repository settings; the gate does not depend
 on them, but they stop an unsigned tag from being pushed at all.
 
@@ -1068,7 +1083,7 @@ they are replaced. With one process
 serving both networks, `/ready` is the process-level check: neither network's chain state takes a replica
 out of rotation (per-network readiness is `/ready/<network>`).
 [`deploy/proxy/Caddyfile.example`](https://github.com/tolgayayci/rail402/blob/main/deploy/proxy/Caddyfile.example)
-does this with Caddy: active health checks on `/ready` every 5 seconds, and a request that finds no ready
+does this with Caddy: active health checks on `/ready` every 2 seconds, and a request that finds no ready
 replica waits up to 10 seconds for one instead of failing. An integration test runs that file in Caddy in
 front of two replicas, stops and restarts one of them under continuous requests, and sees no failed request
 (`tools/conformance/test/proxy.integration.test.ts`). Each replica finishes its in-flight settlements within
@@ -1078,9 +1093,16 @@ its 30-second shutdown grace, and anything still open is reconciled from its rec
 
 The npm packages are published by hand, from the tagged commit:
 
-1. Check out the tag on a clean tree and run `pnpm install --frozen-lockfile`, `pnpm verify`,
-   `pnpm build` and `pnpm pack:check`; every package carries the tag's version.
-2. Publish every public workspace package with `pnpm -r publish --access public`, from an npm account
-   with two-factor authentication for publishing; pnpm rewrites `workspace:` dependencies to the released
-   version.
-3. Check the published versions with `npm view @rail402.dev/<package> version`.
+1. Check out the tag on a clean tree and verify it before running anything from it: installing already runs
+   the checkout's own configuration and scripts. With the signer list of the previous release, which you
+   already trust, `git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=<previous release>/deploy/release-signers
+verify-tag vX.Y.Z` must name a listed signer, and `git merge-base --is-ancestor HEAD origin/main` must
+   succeed. Refuse a tag signed with OpenPGP, which that command would check against your own keyring.
+2. Run `pnpm install --frozen-lockfile`, `pnpm verify`, `pnpm build` and `pnpm pack:check --write`; every
+   package carries the tag's version. `pack:check` packs each package, tests the tarballs in a sandbox and
+   records their integrity; it leaves them in `tools/pack-check/.work/tarballs`.
+3. Publish exactly those tarballs, `npm publish <tarball> --access public` for each, from an npm account with
+   two-factor authentication for publishing. Publishing from the workspace instead would pack again, after
+   third-party code has run, and could ship bytes nobody tested.
+4. Check the published versions with `npm view @rail402.dev/<package> version dist.integrity`: the integrity
+   equals the one `pack:check` recorded.

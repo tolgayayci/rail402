@@ -527,3 +527,38 @@ tests:
             exp_annotations:
               summary: "A network's fee sponsor balance is below its readiness floor, or a pubnet sponsor below 100 XLM."
               runbook_url: "https://docs.rail402.dev/runbook#rail402sponsorbalancelow"
+
+  # A party over its own limit never pages; the sponsor running dry does.
+  - interval: 1m
+    input_series:
+      - series: 'rail402_sponsor_guard_refusals_total{network="stellar:testnet", reason="payer_rate"}'
+        values: "0+20x30"
+      - series: 'rail402_sponsor_guard_refusals_total{network="stellar:pubnet", reason="budget"}'
+        values: "0 0 0 1 1 1 1 1 1 1"
+      # A refused key file, still refused half an hour later.
+      - series: 'rail402_access_keys_reload_failed{instance="10.0.0.2:8080"}'
+        values: "0 0 1x60"
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: Rail402SponsorGuardRefusing
+        exp_alerts:
+          - exp_labels:
+              { severity: page, network: "stellar:pubnet", reason: budget, owner: "primary on-call" }
+            exp_annotations:
+              summary: "The sponsor guard refuses settlements for everyone."
+              runbook_url: "https://docs.rail402.dev/runbook#rail402sponsorguardrefusing"
+      - eval_time: 20m
+        alertname: Rail402SponsorPartyLimited
+        exp_alerts:
+          - exp_labels:
+              { severity: ticket, network: "stellar:testnet", reason: payer_rate, owner: "primary on-call" }
+            exp_annotations:
+              summary: "One party keeps running into its own sponsor limit."
+              runbook_url: "https://docs.rail402.dev/runbook#rail402sponsorpartylimited"
+      - eval_time: 40m
+        alertname: Rail402AccessKeysReloadFailed
+        exp_alerts:
+          - exp_labels: { severity: page, instance: "10.0.0.2:8080", owner: "primary on-call" }
+            exp_annotations:
+              summary: "The access-key file could not be reloaded."
+              runbook_url: "https://docs.rail402.dev/runbook#rail402accesskeysreloadfailed"

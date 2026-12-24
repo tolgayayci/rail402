@@ -34,7 +34,7 @@ ones stellar.expert's release workflow built, attested and can validate:
 
 ```sh
 gh release download <release> --repo tolgayayci/rail402 --pattern '*.wasm' --dir release
-scripts/contracts/deploy.sh --network pubnet --rpc-url https://<provider> \
+scripts/contracts/deploy.sh --network pubnet --rpc-url-file <file with the provider URL> \
   --release-wasm release/<file>.wasm --deployer-secret-file <file>
 ```
 
@@ -45,7 +45,7 @@ asks the operator to type the address (`--confirm <address>` without a terminal)
 deployer and deploys `upto` only. The record goes to `contracts/stellar/deployments/pubnet.json` with
 `caip2: "stellar:pubnet"` and a keyless public RPC (`--public-rpc-url`, default
 `https://mainnet.sorobanrpc.com`), never the deploy-time `--rpc-url`, which may embed a provider key.
-`scripts/contracts/verify.sh --network pubnet [--rpc-url <url>]` then rebuilds the recorded commit and
+`scripts/contracts/verify.sh --network pubnet [--rpc-url-file <file>]` then rebuilds the recorded commit and
 compares the rebuilt, recorded and deployed bytes, and the contract-release workflow checks every record
 in `contracts/stellar/deployments/` and reports stellar.expert's validation on each record's network.
 

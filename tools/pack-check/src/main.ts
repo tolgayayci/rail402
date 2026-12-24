@@ -14,7 +14,9 @@
  *   5. smoke the install: import every entry point, `rail402 --version` and `--help`,
  *      `rail402-mcp --help`, an MCP `tools/list` over stdio with the installed server, and a
  *      TypeScript consumer compiled against the installed type declarations; the installed code runs
- *      in child processes that get a path and a home of their own, never this process's environment;
+ *      in child processes that get a path and a home of their own, never this process's environment,
+ *      and, like npm, in a sandbox that can write to the consumer project only (Linux; elsewhere
+ *      without one, except in CI and with --write);
  *   6. run the licence policy over every installed package;
  *   7. write the evidence: names, versions, sha512 integrity, sizes, file lists, node and npm
  *      versions and the install summary.
@@ -43,6 +45,13 @@ import { parseArgs } from "node:util";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { judge } from "@rail402.dev/license-gate";
+import {
+  SANDBOXED,
+  removeWork,
+  sandboxAvailable,
+  sandboxCommand,
+  sandboxEnvironment,
+} from "../../conformance/src/agent-sandbox.ts";
 import { NPM_INSTALL_FLAGS, toolchainEnvironment } from "../../conformance/src/upstream-e2e-env.ts";
 import {
   binsOf,
@@ -80,6 +89,36 @@ const fail = (where: string, problems: readonly string[]) => {
   for (const problem of problems) failures.push(`${where}: ${problem}`);
 };
 
+/** What starts a command that runs registry code: in a sandbox where the host has one. */
+type Launch = (
+  command: string,
+  args: readonly string[],
+  env: Readonly<Record<string, string>>,
+) => { readonly command: string; readonly args: readonly string[]; readonly env: Record<string, string> };
+
+/**
+ * npm, the installed code and the compiler run in a sandbox that writes to the consumer project only:
+ * this checkout is what gets published next, and the home directory holds the npm login. A host without
+ * the namespaces it needs runs them as they are and says so, except in CI and for a release's evidence.
+ */
+function launcher(project: string): Launch {
+  if (process.env[SANDBOXED] !== undefined)
+    return (command, args, env) => ({ command, args, env: { ...env } });
+  const options = { root: ROOT, work: project };
+  const sandbox = sandboxAvailable(options);
+  if (!sandbox.ok) {
+    if (args.write || process.env["CI"] !== undefined) {
+      throw new CheckFailed(`CI and --write need the sandbox for registry code, and ${sandbox.reason}`);
+    }
+    log(`registry code runs without a sandbox: ${sandbox.reason}`);
+    return (command, args, env) => ({ command, args, env: { ...env } });
+  }
+  return (command, args, env) => ({
+    ...sandboxCommand(options, command, args, project),
+    env: sandboxEnvironment(env, project),
+  });
+}
+
 function run(
   command: string,
   commandArgs: readonly string[],
@@ -111,6 +150,10 @@ function must(
 
 // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- the caller names the shape it reads
 const readJson = <T>(path: string): T => JSON.parse(readFileSync(path, "utf8")) as T;
+
+/** The npm integrity value of a file. */
+const integrityOf = (path: string) =>
+  `sha512-${createHash("sha512").update(readFileSync(path)).digest("base64")}`;
 
 /** Every file under `directory`, relative to it, sorted. */
 function listFiles(directory: string, prefix = ""): string[] {
@@ -184,7 +227,7 @@ function pack(target: Publishable, version: string): PackedPackage {
     name: target.name,
     version,
     tarball: relative(ROOT, tarball),
-    integrity: `sha512-${createHash("sha512").update(bytes).digest("base64")}`,
+    integrity: integrityOf(tarball),
     size: bytes.length,
     unpackedSize: files.reduce((total, file) => total + statSync(join(root, file)).size, 0),
     files,
@@ -196,19 +239,18 @@ function pack(target: Publishable, version: string): PackedPackage {
 
 /** Imports every entry point from the consumer project; an optional peer that is absent is reported. */
 function importEntryPoints(
-  project: string,
   packed: readonly PackedPackage[],
-  consumerEnv: NodeJS.ProcessEnv,
+  consumer: (command: string, args: readonly string[]) => ReturnType<typeof run>,
 ) {
   const results: { specifier: string; status: "loaded" | "needs-optional-peer"; peer?: string }[] = [];
   for (const entry of packed) {
     for (const subpath of entry.subpaths) {
       const specifier = subpath === "." ? entry.name : `${entry.name}/${subpath.replace(/^\.\//, "")}`;
-      const loaded = run(
-        process.execPath,
-        ["--input-type=module", "-e", `await import(${JSON.stringify(specifier)});`],
-        { cwd: project, env: consumerEnv },
-      );
+      const loaded = consumer(process.execPath, [
+        "--input-type=module",
+        "-e",
+        `await import(${JSON.stringify(specifier)});`,
+      ]);
       if (loaded.status === 0) {
         results.push({ specifier, status: "loaded" });
         continue;
@@ -260,7 +302,10 @@ export const fetcher = createSafeFetch();
 export const scheme: string = UptoStellarScheme.name;
 `;
 
-function compileConsumer(project: string, consumerEnv: NodeJS.ProcessEnv) {
+function compileConsumer(
+  project: string,
+  consumer: (command: string, args: readonly string[]) => ReturnType<typeof run>,
+) {
   writeFileSync(join(project, "consumer.ts"), CONSUMER);
   writeFileSync(
     join(project, "tsconfig.json"),
@@ -282,7 +327,7 @@ function compileConsumer(project: string, consumerEnv: NodeJS.ProcessEnv) {
     )}\n`,
   );
   const tsc = join(ROOT, "node_modules/typescript/bin/tsc");
-  const compiled = run(process.execPath, [tsc, "-p", "tsconfig.json"], { cwd: project, env: consumerEnv });
+  const compiled = consumer(process.execPath, [tsc, "-p", "tsconfig.json"]);
   if (compiled.status !== 0) fail("consumer.ts", [`tsc failed:\n${compiled.stdout}${compiled.stderr}`]);
   return {
     typescript: readJson<{ version: string }>(join(ROOT, "node_modules/typescript/package.json")).version,
@@ -291,15 +336,17 @@ function compileConsumer(project: string, consumerEnv: NodeJS.ProcessEnv) {
 }
 
 /** The MCP handshake a host makes with the installed `rail402-mcp`: initialize, then tools/list. */
-async function listMcpTools(project: string, home: string): Promise<string[]> {
+async function listMcpTools(project: string, home: string, launch: Launch): Promise<string[]> {
+  const started = launch(join(project, "node_modules/.bin/rail402-mcp"), [], {
+    PATH: process.env["PATH"] ?? "",
+    HOME: home,
+    RAIL402_NETWORK: "stellar:testnet",
+    RAIL402_LOG_LEVEL: "error",
+  });
   const transport = new StdioClientTransport({
-    command: join(project, "node_modules/.bin/rail402-mcp"),
-    env: {
-      PATH: process.env["PATH"] ?? "",
-      HOME: home,
-      RAIL402_NETWORK: "stellar:testnet",
-      RAIL402_LOG_LEVEL: "error",
-    },
+    command: started.command,
+    args: [...started.args],
+    env: started.env,
     stderr: "pipe",
   });
   const client = new Client(
@@ -382,6 +429,11 @@ async function main() {
   mkdirSync(home);
   /** The installed code, and the compiler reading its declarations, get a path and a home only. */
   const consumerEnv = { PATH: process.env["PATH"] ?? "", HOME: home };
+  const launch = launcher(project);
+  const consumer = (command: string, commandArgs: readonly string[]) => {
+    const started = launch(command, commandArgs, consumerEnv);
+    return run(started.command, started.args, { cwd: project, env: started.env });
+  };
   let install: Record<string, unknown>;
   let smoke: Record<string, unknown>;
   let licences: ReturnType<typeof licenceCheck> | undefined;
@@ -402,7 +454,7 @@ async function main() {
       npm_config_fund: "false",
       npm_config_audit: "false",
     };
-    must(
+    const npm = launch(
       "npm",
       [
         "install",
@@ -410,11 +462,9 @@ async function main() {
         ...packed.map((entry) => join(ROOT, entry.tarball)),
         `@types/node@${typesNode}`,
       ],
-      {
-        cwd: project,
-        env: npmEnv,
-      },
+      npmEnv,
     );
+    must(npm.command, npm.args, { cwd: project, env: npm.env });
     const lock = readJson<PackageLock>(join(project, "package-lock.json"));
     fail("install", lockProblems(lock, { names: packed.map((entry) => entry.name), version }));
     install = {
@@ -432,9 +482,9 @@ async function main() {
     };
 
     log("importing every entry point");
-    const imports = importEntryPoints(project, packed, consumerEnv);
+    const imports = importEntryPoints(packed, consumer);
     const bin = (name: string, binArgs: string[]) =>
-      run(join(project, "node_modules/.bin", name), binArgs, { cwd: project, env: consumerEnv });
+      consumer(join(project, "node_modules/.bin", name), binArgs);
     const cliVersion = bin("rail402", ["--version"]);
     if (cliVersion.status !== 0 || !cliVersion.stdout.includes(version))
       fail("rail402 --version", [
@@ -448,7 +498,7 @@ async function main() {
       fail("rail402-mcp --help", [`exit ${String(mcpHelp.status)}`]);
     const mcpVersion = bin("rail402-mcp", ["--version"]);
     log("listing the installed MCP server's tools over stdio");
-    const tools = await listMcpTools(project, home).catch((error: unknown) => {
+    const tools = await listMcpTools(project, home, launch).catch((error: unknown) => {
       fail("rail402-mcp tools/list", [error instanceof Error ? error.message : String(error)]);
       return [] as string[];
     });
@@ -456,7 +506,7 @@ async function main() {
       if (!tools.includes(expected)) fail("rail402-mcp tools/list", [`${expected} is missing`]);
     }
     log("compiling a TypeScript consumer against the installed declarations");
-    const consumer = compileConsumer(project, consumerEnv);
+    const types = compileConsumer(project, consumer);
     log("checking every installed package's licence");
     licences = licenceCheck(project, lock);
     smoke = {
@@ -464,11 +514,18 @@ async function main() {
       rail402Version: cliVersion.stdout.trim(),
       rail402McpVersion: mcpVersion.stdout.trim(),
       mcpTools: tools,
-      consumer,
+      consumer: types,
     };
   } finally {
     if (args.keep) log(`kept the consumer project at ${project}`);
-    else rmSync(project, { recursive: true, force: true });
+    else removeWork(project);
+  }
+
+  // The tarballs are what is published: they must still be the ones packed before any registry code ran.
+  for (const entry of packed) {
+    if (integrityOf(join(ROOT, entry.tarball)) !== entry.integrity) {
+      fail(entry.name, ["its tarball changed while it was tested"]);
+    }
   }
 
   const evidence = {

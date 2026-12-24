@@ -147,8 +147,9 @@ claim the other's. A tool at an `http(s)` endpoint is listed only if its own ser
 owner, so only the seller whose payTo the tool actually asks for gets a published listing. Settlements for the same identity update one
 listing. The network is part of the identity because a settlement proves a `payTo` on its own network only:
 a resource sold on testnet and pubnet has a listing on each, which discovery and search show as
-[one resource](/bazaar/discovery#one-resource-on-several-networks). A settlement transaction is counted once, and it catalogs at most one resource: replaying a settled
-payment with a different resource is refused (`bazaar_settlement_reused`).
+[one resource](/bazaar/discovery#one-resource-on-several-networks). A settlement transaction is counted once, and it catalogs at most one resource: a repeat of a settled
+payment is refused with `duplicate_settlement` and reaches no catalog, and when a repeat does receive the payment's one
+success, a different resource in it is refused (`bazaar_settlement_reused`).
 
 ## Ownership and changes
 

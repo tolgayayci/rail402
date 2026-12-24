@@ -25,8 +25,9 @@ const onMain = (commit: string) => {
 
 describe("the findings register", () => {
   it("gives every finding a severity, a status, a fix commit or an acceptance, and a test that exists", () => {
+    // One git call per finding, which takes seconds on a loaded machine.
     expect(findingProblems(register, threats, { commitOnMain: onMain })).toEqual([]);
-  });
+  }, 60_000);
 
   it("numbers findings in order", () => {
     const numbers = register.findings.map((entry) => Number(entry.id.slice(-3)));

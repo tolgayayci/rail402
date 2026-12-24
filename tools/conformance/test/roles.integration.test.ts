@@ -1,6 +1,6 @@
 /**
  * deploy/postgres/roles.sql, grants.sql and restore-dump.sh against a throwaway Postgres container: the
- * roles are created through psql in the container with the input the bootstrap script sends, the owner
+ * roles are created through psql in the container with their passwords in the environment, the owner
  * role migrates, the runtime role reads and writes rows and can do nothing else, and a dump restore keeps
  * that split. Needs Docker; the container and everything in it are removed afterwards.
  */
@@ -27,17 +27,24 @@ const names = { owner: "rail402_owner", app: "rail402_app", database: "rail402" 
 const passwords = { owner: randomBytes(12).toString("hex"), app: randomBytes(12).toString("hex") };
 const superuserPassword = randomBytes(12).toString("hex");
 
-const docker = (args: readonly string[], input?: string): string =>
+const docker = (args: readonly string[], input?: string, env: Record<string, string> = {}): string =>
   execFileSync("docker", args, {
     encoding: "utf8",
     stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, ...env },
     ...(input === undefined ? {} : { input }),
   }).trim();
-/** psql in the container, as the superuser, with `input` on its standard input. */
-const psql = (database: string, input: string): string =>
+/** psql in the container, as the superuser, with `input` on its standard input and `env` set. */
+const psql = (database: string, input: string, env: Record<string, string> = {}): string =>
   docker(
-    ["exec", "-i", container, "psql", "-X", "-q", "-U", "postgres", "-d", database, "-v", "ON_ERROR_STOP=1"],
+    [
+      "exec",
+      "-i",
+      ...Object.keys(env).flatMap((name) => ["-e", name]),
+      ...[container, "psql", "-X", "-q", "-U", "postgres", "-d", database, "-v", "ON_ERROR_STOP=1"],
+    ],
     input,
+    env,
   );
 const read = (path: string) => readFileSync(join(REPO_ROOT, path), "utf8");
 const variables = (values: Record<string, string>) =>
@@ -64,6 +71,14 @@ async function errorOf(run: Promise<unknown>): Promise<string> {
 }
 
 const ident = (value: string) => `"${value.replaceAll('"', '""')}"`;
+/** An issued access key whose digest is the account's digit, repeated. */
+const issueKey = (account: number) =>
+  sql.raw(`INSERT INTO issued_access_keys
+    (id, github_user_id, github_login, sha256, networks, requests_per_minute,
+     sponsor_budget_stroops_per_hour, created_at, expires_at)
+    VALUES ('gh-${account}', ${account}, 'user${account}', repeat('${account}', 64), '{stellar:testnet}', 10,
+      1000, now() - interval '1 day', now() + interval '30 days')`);
+
 const restoreDump = (args: readonly string[], database = "rail402") =>
   execFileSync("bash", [join(REPO_ROOT, "deploy/postgres/restore-dump.sh"), ...args], {
     env: {
@@ -107,7 +122,7 @@ describe("the database roles", () => {
     }
     // A table created before the roles existed, as an earlier superuser setup would have.
     psql("rail402", "CREATE TABLE legacy (id serial PRIMARY KEY, note text);");
-    // What bootstrap-db-roles.sh sends: the variables, then roles.sql and grants.sql.
+    // As the operations guide has it: names as variables, passwords in the environment only.
     psql(
       "postgres",
       variables({
@@ -115,11 +130,10 @@ describe("the database roles", () => {
         app: names.app,
         database: names.database,
         app_connection_limit: "5",
-        owner_password: `'${passwords.owner}'`,
-        app_password: `'${passwords.app}'`,
       }) +
         read("deploy/postgres/roles.sql") +
         read("deploy/postgres/grants.sql"),
+      { OWNER_PASSWORD: passwords.owner, APP_PASSWORD: passwords.app },
     );
     admin = connect("postgres", superuserPassword);
     owner = connect(names.owner, passwords.owner);
@@ -235,6 +249,8 @@ describe("the database roles", () => {
 
   it("restores a dump with the owner keeping every table and the runtime role its privileges", async () => {
     const dump = join(scratch, "rail402.dump");
+    await issueKey(1).execute(owner);
+    await issueKey(2).execute(owner);
     writeFileSync(
       dump,
       execFileSync("docker", [
@@ -250,7 +266,20 @@ describe("the database roles", () => {
       ]),
     );
     await sql`INSERT INTO legacy (note) VALUES ('written after the dump')`.execute(app);
+    // One key revoked after the dump, one replaced, one account that signed in only then.
+    await sql.raw("UPDATE issued_access_keys SET revoked = true WHERE id = 'gh-1'").execute(owner);
+    await sql.raw(`UPDATE issued_access_keys SET sha256 = repeat('9', 64) WHERE id = 'gh-2'`).execute(owner);
+    await issueKey(3).execute(owner);
     restoreDump(["--owner", names.owner, "--app", names.app, dump]);
+    // The restore does not bring the revoked or the replaced key back, nor lose the newest one.
+    const keys = await sql<{ id: string; sha256: string; revoked: boolean }>`
+      SELECT id, left(sha256, 1) AS sha256, revoked FROM issued_access_keys ORDER BY id
+    `.execute(app);
+    expect(keys.rows).toEqual([
+      { id: "gh-1", sha256: "1", revoked: true },
+      { id: "gh-2", sha256: "9", revoked: false },
+      { id: "gh-3", sha256: "3", revoked: false },
+    ]);
     const notes = await sql<{ note: string }>`SELECT note FROM legacy ORDER BY id`.execute(app);
     expect(notes.rows.map((row) => row.note)).toEqual(["kept"]);
     // The restore is recorded, so the facilitator holds what the records written after the dump protected.
@@ -279,6 +308,64 @@ describe("the database roles", () => {
     );
     expect(await errorOf(sql.raw("DELETE FROM schema_migrations").execute(app))).toMatch(/permission denied/);
   });
+
+  it("expires the issued keys, and records the restore in the dump's own schema, on a new server", async () => {
+    const dumpOf = (database: string, ...options: string[]) => {
+      const file = join(scratch, `${database}.dump`);
+      const args = ["pg_dump", "-U", "postgres", "-d", database, "--format", "custom", ...options];
+      writeFileSync(file, execFileSync("docker", ["exec", container, ...args]));
+      return file;
+    };
+    // The same tables in a schema of their own, as a deployment that shares a database keeps them.
+    psql("postgres", "CREATE DATABASE rail402_source;");
+    psql("postgres", "CREATE DATABASE rail402_other;");
+    psql("postgres", "CREATE DATABASE rail402_new;");
+    psql("postgres", "CREATE DATABASE rail402_migrated;");
+    restoreDump([dumpOf("rail402")], "rail402_source");
+    const source = connect("postgres", superuserPassword, "rail402_source");
+    const fresh = connect("postgres", superuserPassword, "rail402_new");
+    try {
+      const active = await sql<{ active: string }>`
+        SELECT count(*)::text AS active FROM issued_access_keys WHERE expires_at > now()
+      `.execute(source);
+      expect(active.rows).toEqual([{ active: "0" }]);
+      // The same on a server a release has already migrated: its key table is there, and empty. The
+      // revoked key stays in it, so its account does not get a new one.
+      const migrated = connect("postgres", superuserPassword, "rail402_migrated");
+      try {
+        await migrate(migrated as unknown as Kysely<Database>);
+        restoreDump([dumpOf("rail402")], "rail402_migrated");
+        const kept = await sql<{ id: string; revoked: boolean; active: boolean }>`
+          SELECT id, revoked, expires_at > now() AS active FROM issued_access_keys ORDER BY id
+        `.execute(migrated);
+        expect(kept.rows).toEqual([
+          { id: "gh-1", revoked: true, active: false },
+          { id: "gh-2", revoked: false, active: false },
+          { id: "gh-3", revoked: false, active: false },
+        ]);
+      } finally {
+        await migrated.destroy();
+      }
+      await sql.raw("ALTER SCHEMA public RENAME TO payments").execute(source);
+      await sql.raw("CREATE SCHEMA public").execute(source);
+      restoreDump([dumpOf("rail402_source")], "rail402_new");
+      const rewinds = await sql<{ count: string }>`
+        SELECT count(*)::text AS count FROM payments.settlement_rewinds
+      `.execute(fresh);
+      const before = await sql<{ count: string }>`
+        SELECT count(*)::text AS count FROM payments.settlement_rewinds
+      `.execute(source);
+      expect(Number(rewinds.rows[0]?.count)).toBe(Number(before.rows[0]?.count) + 1);
+      // A dump without settlements is no Rail402 database: refused, and nothing changes.
+      const other = dumpOf("rail402_other");
+      psql("rail402_other", "CREATE TABLE untouched (id int);");
+      expect(() => restoreDump([other], "rail402_other")).toThrow();
+      psql("rail402_other", "SELECT count(*) FROM untouched;");
+    } finally {
+      await source.destroy();
+      await fresh.destroy();
+    }
+  }, 60_000);
 
   it("refuses a file that is not a dump and changes nothing", async () => {
     const broken = join(scratch, "broken.dump");
@@ -317,13 +404,10 @@ describe("the database roles", () => {
         ]),
       );
       // Settled after the dump, so the restore loses it.
-      await new PostgresSettlementLedger(earlier).claim(
-        { network: "stellar:pubnet", payer: "GPAYER", nonce: "1" },
-        { payloadHash: "p", requestHash: "r" },
-        "o",
-        60_000,
-        { scheme: "upto", amount: "0" },
-      );
+      await sql`
+        INSERT INTO settlements (id, network, payer, nonce, payload_hash, state, owner, claim_expires_at)
+        VALUES (gen_random_uuid(), 'stellar:pubnet', 'GPAYER', '1', 'p', 'claimed', 'o', now())
+      `.execute(earlier);
       restoreDump([dump], database);
       const rewinds = await sql<{ reason: string }>`SELECT reason FROM settlement_rewinds`.execute(earlier);
       expect(rewinds.rows).toEqual([{ reason: "restore" }]);

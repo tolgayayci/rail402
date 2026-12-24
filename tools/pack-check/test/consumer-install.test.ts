@@ -17,9 +17,20 @@ describe("the consumer install", () => {
 
   it("runs every entry point, bin and the compiler in the consumer project with a path and a home only", () => {
     expect(source).toMatch(/const consumerEnv = \{ PATH: process\.env\["PATH"\] \?\? "", HOME: home \};/);
-    const environments = [...source.matchAll(/cwd: project,?\s*(?:env: (\w+))?/g)].map((match) => match[1]);
-    // npm, the entry point imports, the two bins and the compiler.
-    expect(environments.length).toBeGreaterThanOrEqual(4);
-    for (const env of environments) expect(["npmEnv", "consumerEnv"]).toContain(env);
+    // Everything that runs in the consumer project is started by `launch`, with one of the two environments.
+    expect(source).toMatch(/const started = launch\(command, commandArgs, consumerEnv\);/);
+    expect(source).toMatch(/const npm = launch\(\s*"npm",\s*\[[^\]]*\],\s*npmEnv,\s*\);/);
+    const environments = [...source.matchAll(/cwd: project,?\s*(?:env: ([\w.]+))?/g)].map(
+      (match) => match[1],
+    );
+    expect(environments).toEqual(["started.env", "npm.env"]);
+  });
+
+  it("starts them in a sandbox that writes to the consumer project only, and needs it in CI and for release evidence", () => {
+    expect(source).toMatch(/const options = \{ root: ROOT, work: project \};/);
+    expect(source).toMatch(
+      /if \(args\.write \|\| process\.env\["CI"\] !== undefined\) \{\s*throw new CheckFailed/,
+    );
+    expect(source).toContain("its tarball changed while it was tested");
   });
 });

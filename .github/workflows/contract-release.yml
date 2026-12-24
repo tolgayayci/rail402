@@ -33,6 +33,8 @@ jobs:
     # A person approves every release before stellar.expert's workflow runs with this repository's token:
     # the contract-release environment requires a reviewer.
     environment: contract-release
+    outputs:
+      refs: ${{ steps.refs.outputs.refs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: The release workflow is the reviewed revision
@@ -73,6 +75,12 @@ jobs:
             fi
           done
 
+      - name: The branches and tags before the release
+        # stellar.expert's workflow runs with a token that can write to this repository, from a branch we
+        # cannot pin. `confirm` compares: a release adds its own tag and nothing else.
+        id: refs
+        run: echo "refs=$(git ls-remote --heads --tags origin | sort | gzip -9n | base64 -w0)" >>"$GITHUB_OUTPUT"
+
   release:
     needs: check
     permissions:
@@ -89,7 +97,7 @@ jobs:
       release_token: ${{ secrets.GITHUB_TOKEN }}
 
   confirm:
-    needs: release
+    needs: [check, release]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -97,6 +105,19 @@ jobs:
       attestations: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The release changed no other branch or tag
+        env:
+          BEFORE: ${{ needs.check.outputs.refs }}
+        run: |
+          base64 -d <<<"$BEFORE" | gunzip >before.txt
+          git ls-remote --heads --tags origin | sort >after.txt
+          changed="$(diff before.txt after.txt | sed -n 's/^[<>] //p' | cut -f2 | sort -u |
+            grep -vF "refs/tags/${GITHUB_REF_NAME}_" || true)"
+          if [ -n "$changed" ]; then
+            echo "::error::these refs changed while stellar.expert's workflow held a write token; check who pushed them:"
+            echo "$changed"
+            exit 1
+          fi
       - name: The released wasm is the deployed wasm, attested by stellar.expert's workflow
         env:
           GH_TOKEN: ${{ github.token }}
@@ -143,3 +164,23 @@ jobs:
               *) echo "::notice::stellar.expert has not validated $contract on $explorer yet; it validates after its queue picks up the request" ;;
             esac
           done
+
+  withdraw:
+    # A release that failed its checks must not stay downloadable.
+    needs: [release, confirm]
+    if: ${{ always() && needs.release.result == 'success' && needs.confirm.result == 'failure' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Turn the release into a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq '.[].tagName' |
+            { grep -F "${GITHUB_REF_NAME}_" || true; } |
+            while IFS= read -r release; do
+              gh release edit "$release" --repo "$GITHUB_REPOSITORY" --draft
+              echo "::error::release $release failed its checks and is a draft now"
+            done

@@ -30,6 +30,8 @@ jobs:
       - name: The tagged commit is on main
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - run: pnpm install --frozen-lockfile
+      - name: Allow the namespaces the sandbox for registry code needs
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: pnpm verify
       - name: The findings register allows this tag
         run: node tools/conformance/src/findings.ts --release "$GITHUB_REF_NAME"

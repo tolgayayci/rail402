@@ -47,22 +47,21 @@
  * operator starts: that process starts this script again as its agent process (`--agent-process`,
  * set by the run itself), with the toolchain environment only (never the treasury file, the API key
  * file, the run's ledger or its confirmation) and an IPC channel back. On a host that allows it the
- * agent process is launched in its own user, mount and PID namespaces (`unshare`), so it cannot see
- * the run's process in /proc (no reading its environment or memory) and the treasury secret file, the
- * API key file and the runs directory are masked by an unreadable tmpfs; the agent keeps the network,
- * for npm and the RPC. On pubnet, where the run holds a mainnet treasury, this isolation is required:
- * the run refuses to start without it unless the operator opts out and states the agent runs under a
- * different OS user. On testnet it is used when available and its absence is logged. The agent process
- * installs the packages and runs every case; on pubnet it asks the run's process for its payer, which
- * the treasury funds for this run only, and to count each payment against the run's caps, and it
- * writes the evidence once the run's process has returned the run's funds. Its standard output goes to
- * standard error; a printed evidence document comes back over the channel, and the run prints it.
+ * agent process runs in a sandbox (agent-sandbox.ts): its own user, mount and PID namespaces, a
+ * read-only file system with one writable directory, and the home directory, the secret files, the runs
+ * directory and other sessions' sockets hidden; it keeps the network, for npm and the RPC. On pubnet,
+ * where the run holds a mainnet treasury, the sandbox is required: the run refuses to start without it.
+ * On testnet it is used when available and its absence is logged. The agent process installs the
+ * packages and runs every case; on pubnet it asks the run's process for its payer, which the treasury
+ * funds for this run only, and to count each payment against the run's caps. Its standard output goes to
+ * standard error; the evidence document comes back over the channel once the run's funds are back, and
+ * the run's process checks it and prints or records it.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -79,11 +78,20 @@ import { LocalNetwork, SecretScanner, ServiceProcess } from "@rail402.dev/testki
 import type * as Sdk from "@rail402.dev/sdk";
 import type * as SdkSqlite from "@rail402.dev/sdk/sqlite";
 import {
+  SANDBOXED,
+  removeWork,
+  sandboxAvailable,
+  sandboxCommand,
+  sandboxEnvironment,
+  type SandboxOptions,
+} from "./agent-sandbox.ts";
+import {
   EVIDENCE_DIR,
   evidenceFileName,
   harnessProvenance,
   recheckProvenance,
   writeEvidence,
+  type Evidence,
 } from "./evidence.ts";
 import {
   CaseRecorder,
@@ -128,6 +136,7 @@ import {
   withRun,
   type SweepResult,
 } from "./network.ts";
+import { PUBNET_RUNS_DIR } from "./run-ledger.ts";
 import { NPM_INSTALL_FLAGS, toolchainEnvironment } from "./upstream-e2e-env.ts";
 
 const { values: args } = parseArgs({
@@ -296,7 +305,11 @@ function installTarballs(): Placed {
     process.execPath,
     [join(ROOT, "tools/pack-check/src/main.ts"), ...(args["skip-build"] ? ["--skip-build"] : [])],
     ROOT,
-    toolchainEnvironment(process.env),
+    // Inside the sandbox already: pack-check must not open one of its own.
+    {
+      ...toolchainEnvironment(process.env),
+      ...(process.env[SANDBOXED] === undefined ? {} : { [SANDBOXED]: "1" }),
+    },
   );
   if (packCheck !== 0) throw new Error("pack-check failed; see its output above");
   const packed = JSON.parse(
@@ -529,138 +542,66 @@ interface Answers {
   settlement(scheme: "exact" | "upto", what: string): void;
 }
 
+/** The largest evidence document the agent process may send. */
+const MAX_EVIDENCE_CHARS = 8 * 1024 * 1024;
+
 /** The `unshare` binary; an operator or a test may point it elsewhere (or at nothing). */
 const UNSHARE = process.env["RAIL402_AGENT_UNSHARE"] ?? "unshare";
 
 /**
- * The opt-out that lets a pubnet run start without namespace isolation. The operator sets it to assert
- * that the agent process runs under a different OS user, which contains it instead.
+ * What the agent process must not see beyond what the sandbox hides anyway (agent-sandbox.ts): the
+ * treasury secret file, the API key file and the runs directory with the run's ledger, wherever they are.
+ * A secret file's whole directory is hidden, unless the run needs that directory too.
  */
-const ISOLATION_OPT_OUT = "RAIL402_PUBNET_UNISOLATED_AGENT";
-const ISOLATION_OPT_OUT_VALUE = "agent-runs-as-a-separate-os-user";
-
-/** Whether this host can give the agent process its own user, mount and PID namespaces. */
-function isolationAvailable(): { ok: true } | { ok: false; reason: string } {
-  const probe = spawnSync(
-    UNSHARE,
-    [
-      "--user",
-      "--map-root-user",
-      "--mount",
-      "--propagation",
-      "private",
-      "--pid",
-      "--fork",
-      "--mount-proc",
-      "--",
-      "true",
-    ],
-    { stdio: "ignore" },
-  );
-  if (probe.error !== undefined)
-    return { ok: false, reason: `${UNSHARE} is not available (${probe.error.message})` };
-  if (probe.status !== 0)
-    return { ok: false, reason: "this host does not allow unprivileged user, mount and PID namespaces" };
-  return { ok: true };
-}
-
-/**
- * Paths the agent process must not see on pubnet, where the run holds a treasury: the directory
- * holding the treasury secret file (and so the API key file and the ledger, when they share it), and
- * the API key file and runs directory when they lie outside the worktree (the agent needs the
- * worktree itself). Each is masked in the agent's mount namespace by an empty, unreadable tmpfs (a
- * directory) or a bind over /dev/null (a file). A path already covered by a masked directory, or one
- * that does not exist (nothing to hide), is dropped, so no mask fails or targets a path a tmpfs
- * before it has already made disappear. Testnet has no treasury, so it masks nothing.
- */
-function maskPaths(): string[] {
+function hiddenPaths(): string[] {
   if (!PUBNET) return [];
-  const worktree = `${resolve(ROOT).replace(/\/+$/, "")}/`;
-  const outside = (path: string) => !resolve(path).startsWith(worktree);
-  const dirs: string[] = [];
-  if (PROFILE.funding.kind === "treasury" && PROFILE.funding.secretFile !== "") {
-    dirs.push(dirname(resolve(PROFILE.funding.secretFile)));
+  const paths: string[] = [resolve(PUBNET_RUNS_DIR)];
+  const ledger = process.env["RAIL402_PUBNET_LEDGER"];
+  if (ledger !== undefined && ledger !== "") paths.push(resolve(ledger));
+  const secrets = [
+    PROFILE.funding.kind === "treasury" ? PROFILE.funding.secretFile : "",
+    PROFILE.facilitator.apiKeyFile ?? "",
+  ];
+  for (const file of secrets.filter((path) => path !== "").map((path) => resolve(path))) {
+    const directory = dirname(file);
+    const shared = [ROOT, tmpdir(), homedir()].some((path) =>
+      `${resolve(path)}/`.startsWith(`${directory}/`),
+    );
+    paths.push(shared ? file : directory);
   }
-  const runsDir = process.env["RAIL402_PUBNET_RUNS_DIR"];
-  if (runsDir !== undefined && runsDir !== "" && outside(runsDir)) dirs.push(resolve(runsDir));
-  const files: string[] = [];
-  const apiKeyFile = PROFILE.facilitator.apiKeyFile;
-  if (apiKeyFile !== undefined && apiKeyFile !== "" && outside(apiKeyFile)) files.push(resolve(apiKeyFile));
-  const underDir = (path: string, from: readonly string[]) =>
-    from.some((dir) => dir !== path && path.startsWith(`${dir}/`));
-  const keptDirs = dirs.filter((dir) => existsSync(dir) && !underDir(dir, dirs));
-  const keptFiles = files.filter((file) => existsSync(file) && !underDir(file, keptDirs));
-  return [...keptDirs.map((dir) => `dir:${dir}`), ...keptFiles.map((file) => `file:${file}`)];
+  return paths;
 }
 
-/**
- * How to launch the agent process. Without isolation it is this `node` with the same flags. With it,
- * `unshare` gives it fresh user, mount and PID namespaces: as the mapped root it masks each path with
- * a tmpfs or a /dev/null bind, then drops back to this user in a nested user namespace (so the agent
- * can neither unmount the masks nor override their permissions) before exec'ing the agent. The PID
- * namespace hides the run's process, so /proc holds only the agent's own processes. No network
- * namespace, so npm and the RPC still work.
- */
-function agentCommand(isolate: boolean): { command: string; args: string[] } {
+/** The sandbox of the agent process: `work` is all it can write to. */
+const sandboxOf = (work: string): SandboxOptions => ({
+  unshare: UNSHARE,
+  root: ROOT,
+  work,
+  masks: hiddenPaths(),
+});
+
+/** How to launch the agent process: this `node` with the same flags, in the sandbox when there is one. */
+function agentCommand(work: string | undefined): { command: string; args: string[] } {
   const nodeArgs = [
     ...process.execArgv,
     fileURLToPath(import.meta.url),
     ...process.argv.slice(2),
     "--agent-process",
   ];
-  if (!isolate) return { command: process.execPath, args: nodeArgs };
-  const uid = String(process.getuid?.() ?? 0);
-  const gid = String(process.getgid?.() ?? 0);
-  const wrapper = [
-    "set -eu",
-    "uid=$1; gid=$2; shift 2",
-    'while [ "$1" != "--" ]; do',
-    '  case "$1" in',
-    '    dir:*) mount -t tmpfs -o size=4k,mode=000,nosuid,nodev,noexec rail402-agent-mask "${1#dir:}" ;;',
-    '    file:*) mount --bind /dev/null "${1#file:}" ;;',
-    "  esac",
-    "  shift",
-    "done",
-    "shift",
-    'exec unshare --user --map-user="$uid" --map-group="$gid" -- "$@"',
-  ].join("\n");
-  return {
-    command: UNSHARE,
-    args: [
-      "--user",
-      "--map-root-user",
-      "--mount",
-      "--propagation",
-      "private",
-      "--pid",
-      "--fork",
-      "--kill-child",
-      "--mount-proc",
-      "--",
-      "/bin/sh",
-      "-c",
-      wrapper,
-      "rail402-agent",
-      uid,
-      gid,
-      ...maskPaths(),
-      "--",
-      process.execPath,
-      ...nodeArgs,
-    ],
-  };
+  if (work === undefined) return { command: process.execPath, args: nodeArgs };
+  return sandboxCommand(sandboxOf(work), process.execPath, nodeArgs);
 }
 
 /**
  * Starts this script again as the agent process and answers its requests with `answers`. With
- * `isolate`, it runs in its own user, mount and PID namespaces (`agentCommand`). Its standard output
+ * `work`, it runs in a sandbox that writes only there (`agentCommand`). Its standard output
  * goes to standard error, as every child's does: only the evidence document it sends back is printed.
  * A signal to this process ends the agent process first, before a pubnet run's sweep starts.
  */
-function startAgentProcess(answers: Answers | undefined, isolate: boolean) {
-  const { command, args } = agentCommand(isolate);
+function startAgentProcess(answers: Answers | undefined, work: string | undefined) {
+  const { command, args } = agentCommand(work);
   const child = spawn(command, args, {
-    env: agentEnvironment(),
+    env: work === undefined ? agentEnvironment() : sandboxEnvironment(agentEnvironment(), work),
     stdio: ["ignore", 2, 2, "ipc"],
     serialization: "advanced",
   });
@@ -704,7 +645,12 @@ function startAgentProcess(answers: Answers | undefined, isolate: boolean) {
         return;
       }
       if (message.type === "evidence") {
-        if (typeof message.document === "string") process.stdout.write(message.document);
+        try {
+          recordEvidence(message.document);
+        } catch (error) {
+          log(error instanceof Error ? error.message : String(error));
+          process.exitCode = 1;
+        }
         return;
       }
       void answer(message).then((reply) => {
@@ -725,6 +671,28 @@ function startAgentProcess(answers: Answers | undefined, isolate: boolean) {
     /** The agent process's exit status. */
     exited,
   };
+}
+
+/**
+ * Prints the document the agent process sent or, with --write, records it. The run's process writes it,
+ * because the agent process cannot write to the checkout, and checks it again first.
+ */
+function recordEvidence(document: unknown): void {
+  if (typeof document !== "string" || document.length > MAX_EVIDENCE_CHARS) {
+    throw new Error("the agent process sent no evidence document");
+  }
+  const evidence = JSON.parse(document) as Evidence;
+  if (provenance === undefined) {
+    process.stdout.write(`${JSON.stringify(evidence, null, 2)}\n`);
+    return;
+  }
+  const problems = liveAgentProblems(evidence);
+  if (problems.length > 0 || evidence.summary.failed > 0) {
+    throw new Error(`nothing written to ${EVIDENCE_DIR}: ${problems.join("; ") || "the run has failures"}`);
+  }
+  recheckProvenance(provenance, { allowBranch: args["allow-branch"] });
+  const file = evidenceFileName("live-agent", NETWORK, hosted === undefined ? "local" : undefined);
+  log(`evidence written to ${writeEvidence(evidence, { allowBranch: args["allow-branch"], file })}`);
 }
 
 /** The agent process's side of the channel: its requests to the run's process, and the run's end. */
@@ -813,39 +781,42 @@ async function main() {
     await agentMain();
     return;
   }
-  // Whether the agent process can be sealed off from the run's process. On pubnet it is required,
-  // since the run holds a mainnet treasury; a host that cannot provide it fails closed unless the
-  // operator opts out and states the agent runs under a different OS user.
-  const isolation = isolationAvailable();
-  if (PUBNET && !isolation.ok) {
-    if (process.env[ISOLATION_OPT_OUT] === ISOLATION_OPT_OUT_VALUE) {
-      log(
-        `the agent process cannot be isolated (${isolation.reason}); proceeding because ${ISOLATION_OPT_OUT} ` +
-          "asserts it runs under a separate OS user",
-      );
-    } else {
-      throw new ProfileError(
-        "pubnet_agent_unisolated",
-        `the agent process cannot be isolated from the treasury (${isolation.reason}); run on a host that ` +
-          `allows unprivileged namespaces, or set ${ISOLATION_OPT_OUT}=${ISOLATION_OPT_OUT_VALUE} only when the ` +
-          "agent process runs under a separate OS user that cannot read the treasury",
-      );
-    }
-  } else if (!isolation.ok) {
-    log(
-      `the agent process is not isolated (${isolation.reason}); testnet uses no treasury, so this is allowed`,
+  const work = mkdtempSync(join(tmpdir(), "rail402-agent-work-"));
+  try {
+    await runInAgent(work);
+  } finally {
+    if (args.keep) log(`kept ${work}`);
+    else removeWork(work);
+  }
+}
+
+async function runInAgent(work: string) {
+  // On pubnet the agent process must be sealed off from this one, since the run holds a mainnet treasury:
+  // a host that cannot do it runs nothing.
+  const sandbox = sandboxAvailable(sandboxOf(work));
+  if (PUBNET && !sandbox.ok) {
+    throw new ProfileError(
+      "pubnet_agent_unisolated",
+      `the agent process cannot be isolated from the treasury (${sandbox.reason}); run on a host that ` +
+        "allows unprivileged namespaces",
     );
   }
-  const isolate = isolation.ok;
+  if (!sandbox.ok) {
+    log(
+      `the agent process is not isolated (${sandbox.reason}); testnet uses no treasury, so this is allowed`,
+    );
+  }
+  const writable = sandbox.ok ? work : undefined;
   if (!PUBNET || hosted === undefined) {
-    const agent = startAgentProcess(undefined, isolate);
+    const agent = startAgentProcess(undefined, writable);
     agent.casesRun.then(
       () => {
         agent.end(undefined);
       },
       () => undefined,
     );
-    process.exitCode = await agent.exited;
+    const status = await agent.exited;
+    if (status !== 0) process.exitCode = status;
     return;
   }
   const funder = await startRun("live-agent", PROFILE, net, { facilitators: [hosted.bazaar] });
@@ -888,7 +859,7 @@ async function main() {
           funder.meter.settlement(feeCeilingStroops(PROFILE, scheme), what);
         },
       },
-      isolate,
+      writable,
     );
     await agent.casesRun;
   });
@@ -898,7 +869,8 @@ async function main() {
     treasury: funder.keypair.publicKey(),
     apiKey: PROFILE.facilitator.apiKeyFile === undefined ? "none" : "bearer, from a file",
   });
-  process.exitCode = (await agent?.exited) ?? 1;
+  const status = (await agent?.exited) ?? 1;
+  if (status !== 0) process.exitCode = status;
 }
 
 /**
@@ -2438,12 +2410,8 @@ async function runAgent(
       const problems = liveAgentProblems(evidence);
       for (const problem of problems) log(`PROBLEM ${problem}`);
 
-      if (provenance === undefined) {
-        await print(`${JSON.stringify(evidence, null, 2)}\n`);
-      } else if (problems.length === 0 && recorder.failed === 0) {
-        recheckProvenance(provenance, { allowBranch: args["allow-branch"] });
-        const file = evidenceFileName("live-agent", NETWORK, hosted === undefined ? "local" : undefined);
-        log(`evidence written to ${writeEvidence(evidence, { allowBranch: args["allow-branch"], file })}`);
+      if (provenance === undefined || (problems.length === 0 && recorder.failed === 0)) {
+        await print(JSON.stringify(evidence));
       } else {
         log(`nothing written to ${EVIDENCE_DIR}: the run has failures`);
       }

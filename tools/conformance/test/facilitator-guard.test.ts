@@ -72,6 +72,24 @@ describe("the facilitator guard", () => {
     expect(seen).toHaveLength(6);
   });
 
+  it("counts a settlement whose path is spelled another way a server may accept", async () => {
+    for (const path of [
+      "/%73ettle",
+      "/%2573ettle",
+      "//settle",
+      "/SETTLE",
+      "/settle/",
+      "/x/../settle",
+      "/%",
+    ]) {
+      const meter = new SpendMeter(undefined);
+      const { inner } = recording();
+      const guarded = guardedFetch({ urls: ["https://pubnet.example"], meter, feeCeiling: ceilings }, inner);
+      await guarded(`https://pubnet.example${path}`, { method: "POST", body: settle("exact") });
+      expect(meter.spent.settlements, path).toBe(1);
+    }
+  });
+
   it("counts a body it cannot read at the higher ceiling", async () => {
     const meter = new SpendMeter(undefined);
     const { inner } = recording();

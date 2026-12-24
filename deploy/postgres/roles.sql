@@ -2,12 +2,13 @@
 -- and a runtime role that the service uses for requests. Neither is a superuser or can create roles or
 -- databases; the runtime role can read and write rows but cannot create, alter or drop anything.
 --
--- Run once as a superuser with psql, giving the names and passwords as variables, followed by
+-- Run once as a superuser with psql, giving the names as variables and the passwords in the environment
+-- (OWNER_PASSWORD and APP_PASSWORD; every user of the machine can read a command line), followed by
 -- grants.sql (the runtime role's privileges, which is run again after every migration and restore):
 --
+--   export OWNER_PASSWORD APP_PASSWORD   # read from their files, never typed into the command
 --   psql --set ON_ERROR_STOP=1 \
---     --set owner=rail402_owner --set owner_password="$OWNER_PASSWORD" \
---     --set app=rail402_app --set app_password="$APP_PASSWORD" \
+--     --set owner=rail402_owner --set app=rail402_app \
 --     --set database=rail402 --set app_connection_limit=66 \
 --     --file deploy/postgres/roles.sql --file deploy/postgres/grants.sql
 --
@@ -19,6 +20,15 @@
 -- Then point the migration command at the owner role (DATABASE_MIGRATION_URL_FILE) and the service at
 -- the runtime role (DATABASE_URL_FILE). Running it on an existing database also hands every table and
 -- sequence already in the public schema (for example, created by an earlier superuser setup) to the owner.
+
+\if :{?owner_password}
+\else
+\getenv owner_password OWNER_PASSWORD
+\endif
+\if :{?app_password}
+\else
+\getenv app_password APP_PASSWORD
+\endif
 
 CREATE ROLE :"owner" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
   PASSWORD :'owner_password';

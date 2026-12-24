@@ -167,7 +167,7 @@ describe.skipIf(!available)("upto on a local network", () => {
     );
   });
 
-  it("submits one transfer for 20 concurrent identical settlements", async () => {
+  it("submits one transfer for 20 concurrent identical settlements and returns its success once", async () => {
     const payer = await net.holder(usdc, "1");
     const payload = await pay(payer);
     const scheme = facilitator();
@@ -175,7 +175,11 @@ describe.skipIf(!available)("upto on a local network", () => {
     const results = await Promise.all(
       Array.from({ length: 20 }, () => scheme.settle(payload, requirements(7_000n))),
     );
-    expect(results.every((result) => result.success)).toBe(true);
+    // The success is one response's; the others are refused, naming the same transaction.
+    expect(results.filter((result) => result.success)).toHaveLength(1);
+    expect(
+      results.filter((result) => !result.success).every((r) => r.errorReason === "duplicate_settlement"),
+    ).toBe(true);
     expect(new Set(results.map((result) => result.transaction)).size).toBe(1);
     expect(await net.tokenBalance(usdc.sac, payer.publicKey())).toBe(before - 7_000n);
   });

@@ -302,6 +302,8 @@ describe("the tracking issue", () => {
     const block = fence("a\u202Eb\u200Bc <!-- x", "diff");
     expect(block).not.toMatch(/[\u202E\u200B](?!-)/);
     expect(block).toContain("abc <!-\u200b- x");
+    // Escape sequences, which a terminal showing the job's log would obey; tabs and line breaks stay.
+    expect(fence("a\u001B[31mb\u0007\tc\r\nd\re")).toBe("```\na[31mb\tc\nd\ne\n```");
   });
 
   it("keeps the body under the size limit", async () => {

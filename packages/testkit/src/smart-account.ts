@@ -12,7 +12,12 @@ import {
   xdr,
   type Transaction,
 } from "@stellar/stellar-sdk";
-import type { IssuedAsset, LocalNetwork, PaymentRequirementsLike } from "./network.ts";
+import {
+  assertOwnTransfer,
+  type IssuedAsset,
+  type LocalNetwork,
+  type PaymentRequirementsLike,
+} from "./network.ts";
 import { deployContract, fixtureWasm, type EntrySigner } from "./upto.ts";
 
 const SIMPLE_ACCOUNT_WASM = fixtureWasm("ed25519_account.wasm");
@@ -148,6 +153,12 @@ export async function smartAccountPayment(
       if (credentials.switch() !== xdr.SorobanCredentialsType.sorobanCredentialsAddress()) return entry;
       const address = credentials.address();
       if (Address.fromScAddress(address.address()).toString() !== account) return entry;
+      assertOwnTransfer(entry, {
+        contract: requirements.asset,
+        from: account,
+        to: requirements.payTo,
+        amount: requirements.amount,
+      });
       address.signatureExpirationLedger(expiration);
       if (options.signEntry !== undefined) return options.signEntry(entry, net.passphrase);
       const preimage = xdr.HashIdPreimage.envelopeTypeSorobanAuthorization(

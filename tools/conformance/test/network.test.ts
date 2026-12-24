@@ -2,12 +2,13 @@ import { spawn } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Account, Keypair, Networks, Operation, TransactionBuilder } from "@stellar/stellar-sdk";
+import { Account, Keypair, Networks, Operation, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 import { USDC_PUBNET_ADDRESS, USDC_TESTNET_ADDRESS } from "@x402/stellar";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   ProfileError,
   ProfileNetwork,
+  assertInvocation,
   SpendMeter,
   TESTNET_PROFILE,
   feeCeilingStroops,
@@ -22,7 +23,7 @@ import {
   type SweepResult,
 } from "../src/network.ts";
 import { RunLedger, ledgerPath, runIdFor } from "../src/run-ledger.ts";
-import { TESTNET_RPC_URL } from "../src/testnet.ts";
+import { TESTNET_RPC_URL, printable } from "../src/testnet.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "rail402-network-"));
 afterAll(() => {
@@ -488,6 +489,51 @@ describe("the pubnet harnesses", () => {
   it("deploy smart accounts only through the funder, which keeps their owner keys", () => {
     for (const harness of [...PAYING, "rejection-audit-run", "rejection-audit-upto"]) {
       expect(source(harness), harness).not.toMatch(/deploySimpleAccount\(/);
+    }
+  });
+});
+
+describe("what a run signs, prints and sends to", () => {
+  it("signs an authorization entry only for exactly the run's own call", () => {
+    const call = (fn: string) =>
+      Operation.invokeContractFunction({ contract: CONTRACT, function: fn, args: [] });
+    const entry = (fn: string, below: string[] = []) => {
+      const invocation = (name: string, sub: xdr.SorobanAuthorizedInvocation[]) =>
+        new xdr.SorobanAuthorizedInvocation({
+          function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+            call(name).body().invokeHostFunctionOp().hostFunction().invokeContract(),
+          ),
+          subInvocations: sub,
+        });
+      return new xdr.SorobanAuthorizationEntry({
+        credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+        rootInvocation: invocation(
+          fn,
+          below.map((name) => invocation(name, [])),
+        ),
+      });
+    };
+    expect(() => {
+      assertInvocation(entry("transfer"), call("transfer"));
+    }).not.toThrow();
+    for (const other of [entry("approve"), entry("transfer", ["approve"])]) {
+      expect(() => {
+        assertInvocation(other, call("transfer"));
+      }).toThrow(/other than the run's own call/);
+    }
+  });
+
+  it("removes what a terminal would obey from remote text", () => {
+    expect(printable("a\u001B[2Jb\u0007\u202Ec\u200B\td\n")).toBe("a[2Jbc\td\n");
+  });
+
+  it("refuses a pubnet run against a facilitator over plain http", async () => {
+    for (const url of ["http://pubnet.example", "ftp://pubnet.example", "pubnet.example"]) {
+      const start = async () => {
+        const profile = pubnet();
+        return startRun("test", profile, new ProfileNetwork(profile), { facilitators: [url], runsDir: dir });
+      };
+      await expect(start(), url).rejects.toMatchObject({ code: "pubnet_target_missing" });
     }
   });
 });

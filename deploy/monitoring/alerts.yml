@@ -85,14 +85,23 @@ groups:
           summary: "More than 80% of a network's hourly sponsor budget is committed."
           runbook_url: "https://docs.rail402.dev/runbook#rail402sponsorbudgetnearlyspent"
       - alert: Rail402SponsorGuardRefusing
-        expr: "increase(rail402_sponsor_guard_refusals_total[10m]) > 0"
+        expr: 'increase(rail402_sponsor_guard_refusals_total{reason=~"reserve|budget|balance_unknown|limiter_unavailable"}[10m]) > 0'
         for: 0s
         labels:
           severity: page
           owner: "primary on-call"
         annotations:
-          summary: "The sponsor guard refused settlements."
+          summary: "The sponsor guard refuses settlements for everyone."
           runbook_url: "https://docs.rail402.dev/runbook#rail402sponsorguardrefusing"
+      - alert: Rail402SponsorPartyLimited
+        expr: 'increase(rail402_sponsor_guard_refusals_total{reason!~"reserve|budget|balance_unknown|limiter_unavailable"}[1h]) > 100'
+        for: 0s
+        labels:
+          severity: ticket
+          owner: "primary on-call"
+        annotations:
+          summary: "One party keeps running into its own sponsor limit."
+          runbook_url: "https://docs.rail402.dev/runbook#rail402sponsorpartylimited"
       - alert: Rail402WastedFees
         expr: 'increase(rail402_sponsor_fees_stroops_total{outcome="wasted"}[1h]) > 5000000'
         for: 0s
@@ -242,7 +251,7 @@ groups:
           summary: "A background task keeps failing."
           runbook_url: "https://docs.rail402.dev/runbook#rail402backgrounderrors"
       - alert: Rail402AccessKeysReloadFailed
-        expr: "increase(rail402_access_keys_reload_failures_total[15m]) > 0"
+        expr: "rail402_access_keys_reload_failed == 1"
         for: 0s
         labels:
           severity: page

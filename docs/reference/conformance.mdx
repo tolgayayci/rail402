@@ -694,7 +694,8 @@ show it final, it sends the same bytes again every few poll intervals), but it n
 different transactions ever sent for the payment, which is always one.
 
 ```sh
-node tools/conformance/src/fault-recovery.ts --database postgres://rail402:rail402@localhost:5432/rail402
+RAIL402_DATABASE_URL=postgres://rail402:rail402@localhost:5432/rail402 \
+  node tools/conformance/src/fault-recovery.ts
 ```
 
 The same kill points, and K2 (the transaction was included before the process saw it confirmed), run against
@@ -2030,22 +2031,24 @@ tarballs the same way. On pubnet the process you start holds the treasury: it fu
 counts each payment against the run's caps when the agent asks over an IPC channel, and returns the run's
 funds at the end.
 
-On a host that allows it, the agent process is launched in its own user, mount and PID namespaces
-(`unshare`). The PID namespace hides every other process, so the agent's `/proc` holds only its own
-processes: it cannot find the run's process, read its environment or its memory, and so cannot recover the
-treasury seed that way. In the mount namespace the directory holding the treasury secret file, and the API
-key file and runs directory when they are outside the worktree, are covered by an empty, unreadable tmpfs;
-the agent keeps the network, for npm and the RPC. Because the run holds a mainnet treasury on pubnet, this
-isolation is required there: a run refuses to start (`pubnet_agent_unisolated`), before anything is planned
-or spent, on a host that cannot provide it, unless the operator sets `RAIL402_PUBNET_UNISOLATED_AGENT=agent-runs-as-a-separate-os-user`
-to assert that the agent process runs under a different OS user that cannot read the treasury. On testnet,
-which holds no treasury, isolation is used when available and its absence is logged.
+On a host that allows it (Linux with unprivileged namespaces and util-linux 2.39 or later), the agent process
+runs in a sandbox (`tools/conformance/src/agent-sandbox.ts`) with its own user, mount and PID namespaces:
 
-Two limits remain. npm resolves the dependencies at run time within the packages' declared ranges, not from
-`pnpm-lock.yaml`. And without namespace isolation (an opted-out pubnet run, or a testnet run on a host that
-lacks it), the agent process runs as the same operating-system user as the run, so code that knows or finds
-where the treasury file is could read it; record pubnet evidence on a host that allows namespaces, or under
-a separate OS user that cannot read the treasury file.
+- `/proc` holds only its own processes, so it cannot find the run's process or read its environment or memory.
+- The file system is read-only, except for one directory the run deletes afterwards. What the agent writes in
+  the checkout goes there too and never reaches the real one, so the run's own process records the evidence.
+- The home directory, the temporary directories and `/run`, with other sessions' sockets, are empty, except for
+  the checkout and the toolchain. The treasury secret file, the API key file, the runs directory and the files git
+  ignores in the checkout (such as `.env`) are hidden wherever they are.
+
+Because the run holds a mainnet treasury on pubnet, the sandbox is required there: a run refuses to start
+(`pubnet_agent_unisolated`), before anything is planned or spent, on a host that cannot provide it. On testnet, which
+holds no treasury, it is used when available and its absence is logged. `pnpm pack:check` runs npm, the installed code
+and the compiler in the same sandbox, and `--write` requires it.
+
+Three limits remain. npm resolves the dependencies at run time within the packages' declared ranges, not from
+`pnpm-lock.yaml`. The sandbox keeps the host's network, for npm and the RPC, so services on loopback are reachable from it.
+And a testnet run on a host without namespaces runs the packages as the same operating-system user as the run.
 
 ## Integration tests
 

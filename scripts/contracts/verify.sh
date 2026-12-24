@@ -9,7 +9,8 @@
 #   --contract <name>                                 verify another contract of build.sh (default upto;
 #                                                     a deployment record names its own contract)
 #   --rpc-url <url>                                   read the deployed wasm through this RPC instead of the
-#                                                     record's (e.g. a provider with a key)
+#                                                     record's
+#   --rpc-url-file <file>                             the same, for a URL with a provider key, read from a file
 #   --recipe <sep58|release>                          build with this recipe instead of the contract's own
 #                                                     (an older build of a contract, e.g. a replaced deployment)
 #
@@ -57,13 +58,17 @@ while [[ $# -gt 0 ]]; do
       rpc_override="${2:?--rpc-url needs a URL}"
       shift 2
       ;;
+    --rpc-url-file)
+      rpc_override="$(read_url_file "${2:?--rpc-url-file needs a file}")"
+      shift 2
+      ;;
     --recipe)
       recipe="${2:?--recipe needs a name}"
       [[ "$recipe" == "sep58" || "$recipe" == "release" ]] || fail "unknown recipe: $recipe (known: sep58, release)"
       shift 2
       ;;
     -h | --help)
-      sed -n '2,21p' "$0"
+      sed -n '2,22p' "$0"
       exit 0
       ;;
     *) fail "unknown argument: $1" ;;
@@ -114,9 +119,11 @@ printf 'expected      %s\n' "$expected"
 if [[ -n "$record" ]]; then
   say "fetching the wasm that $contract_id runs"
   mkdir -p "$work/fetched"
-  docker run --rm --platform "$BUILD_PLATFORM" --network host --user "$(id -u):$(id -g)" --volume "$work/fetched:/out" "$BUILD_IMAGE" \
-    contract fetch --id "$contract_id" --rpc-url "$rpc_url" --network-passphrase "$passphrase" \
-    --out-file /out/deployed.wasm >&2
+  # Exported, not passed as a value: the URL may embed a provider key.
+  export STELLAR_RPC_URL="$rpc_url"
+  docker run --rm --platform "$BUILD_PLATFORM" --network host --user "$(id -u):$(id -g)" --volume "$work/fetched:/out" \
+    --env STELLAR_RPC_URL --env STELLAR_NETWORK_PASSPHRASE="$passphrase" "$BUILD_IMAGE" \
+    contract fetch --id "$contract_id" --out-file /out/deployed.wasm >&2
   deployed="$(sha256 "$work/fetched/deployed.wasm")"
   printf 'deployed      %s\n' "$deployed"
   [[ "$deployed" == "$expected" ]] || fail "the deployed wasm does not match the record"

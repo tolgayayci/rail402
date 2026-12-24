@@ -95,7 +95,7 @@ import {
   type SweepResult,
 } from "./network.ts";
 import { suiteEnvironment } from "./upstream-e2e-env.ts";
-import { USDC, gitCommit, log, operatorAccount, versions } from "./testnet.ts";
+import { USDC, gitCommit, log, operatorAccount, printable, versions } from "./testnet.ts";
 
 const { values: args } = parseArgs({
   options: {
@@ -307,7 +307,7 @@ async function main() {
         );
         [buyer = buyer] = await funder.accounts(1, "1", true, { role: "suite-buyer", perRun: true });
         [seller = seller] = await funder.accounts(1, "0", true, { role: "suite-seller" });
-        counting = await startForwarder({ target: target?.facilitatorUrl ?? "" });
+        counting = await startForwarder({ target: target?.facilitatorUrl ?? "", hosted: true });
       } else {
         log(
           `funding sponsor ${sponsor.publicKey()}, buyer ${buyer.publicKey()}, seller ${seller.publicKey()}`,
@@ -564,6 +564,20 @@ async function recordPending(reason: string) {
   }
 }
 
+/** `text` with every RPC URL of the run cut to its host: a provider URL may carry a key, and evidence is public. */
+function withoutRpcUrls(text: string): string {
+  let clean = text;
+  for (const configured of new Set([net.rpcUrl, ...PROFILE.rpcUrls])) {
+    const url = URL.parse(configured);
+    if (url === null) continue;
+    const secrets = [url.pathname + url.search, url.pathname, url.username, url.password];
+    clean = clean.replaceAll(configured, url.host).replaceAll(url.href, url.host);
+    // Short parts such as `/` or `/rpc` are no key, and would cut unrelated text.
+    for (const part of secrets.filter((entry) => entry.length >= 12)) clean = clean.replaceAll(part, "");
+  }
+  return clean;
+}
+
 /** One suite scenario as an evidence case, with its settlement read back from the chain. */
 async function suiteCase(result: SuiteResult): Promise<EvidenceCase> {
   const id = [result.client, result.server, result.endpoint, result.paymentFlow]
@@ -586,7 +600,7 @@ async function suiteCase(result: SuiteResult): Promise<EvidenceCase> {
     endpoint: result.endpoint,
     transport: result.transport,
     paymentFlow: result.paymentFlow,
-    ...(result.error === undefined ? {} : { error: result.error }),
+    ...(result.error === undefined ? {} : { error: withoutRpcUrls(result.error) }),
   };
   let transactions: EvidenceCase["transactions"];
   const hash = result.transaction;
@@ -602,7 +616,9 @@ async function suiteCase(result: SuiteResult): Promise<EvidenceCase> {
       const amount = settled.transfers.reduce((sum, transfer) => sum + BigInt(transfer.amount), 0n);
       transactions = [{ ...settled, amount: amount.toString() }];
     } catch (error) {
-      observations["transactionReadError"] = error instanceof Error ? error.message : String(error);
+      observations["transactionReadError"] = withoutRpcUrls(
+        error instanceof Error ? error.message : String(error),
+      );
     }
   } else if (hash !== undefined) {
     observations["transaction"] = hash;
@@ -631,7 +647,7 @@ function localTarget(file: string): Target {
   }
 }
 
-/** Runs a command, echoing its output to stderr and returning it (the suite logs to both streams). */
+/** Runs a command, echoing its output to stderr without control characters and returning it (the suite logs to both streams). */
 function run(command: string[], cwd: string, env: Record<string, string>) {
   return new Promise<{ code: number; output: string }>((done, fail) => {
     const [file = "", ...rest] = command;
@@ -644,7 +660,7 @@ function run(command: string[], cwd: string, env: Record<string, string>) {
     let output = "";
     const collect = (chunk: Buffer) => {
       output += chunk.toString();
-      process.stderr.write(chunk);
+      process.stderr.write(printable(chunk.toString()));
     };
     child.stdout.on("data", collect);
     child.stderr.on("data", collect);

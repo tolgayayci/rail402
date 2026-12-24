@@ -12,6 +12,7 @@
  *
  *   node tools/conformance/src/forwarder.ts --target https://… --port 4022 [--hosted]
  */
+import { randomBytes } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { parseArgs } from "node:util";
@@ -45,6 +46,12 @@ export interface ForwarderOptions {
    * request is forwarded.
    */
   readonly hosted?: boolean;
+  /**
+   * Serve only requests whose path starts with a random segment, which `url` includes: other processes on
+   * this machine could otherwise use the facilitator, its API key and the run's caps through this port.
+   * On by default; off for the upstream suite, which builds its own URL from the port.
+   */
+  readonly requireToken?: boolean;
   /** Called after `/close` was answered (hosted mode). */
   readonly onClose?: () => void;
 }
@@ -79,6 +86,7 @@ const MAX_BODY_BYTES = 4 * 1024 * 1024;
 export async function startForwarder(options: ForwarderOptions): Promise<Forwarder> {
   const target = new URL(options.target.replace(/\/*$/, "/"));
   const exchanges: Exchange[] = [];
+  const prefix = options.requireToken === false ? "" : `/${randomBytes(16).toString("hex")}`;
 
   const server = createServer((request, response) => {
     handle(request, response).catch((error: unknown) => {
@@ -94,7 +102,16 @@ export async function startForwarder(options: ForwarderOptions): Promise<Forward
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const started = performance.now();
     const method = request.method ?? "GET";
-    const path = request.url ?? "/";
+    const asked = request.url ?? "/";
+    const { port } = server.address() as AddressInfo;
+    // A name that resolves here (DNS rebinding) is a page in a browser, not a harness.
+    const local = [`127.0.0.1:${String(port)}`, `localhost:${String(port)}`, `[::1]:${String(port)}`];
+    if (!asked.startsWith(`${prefix}/`) || !local.includes(request.headers.host ?? "")) {
+      response.writeHead(404, { "content-type": "application/json", connection: "close" });
+      response.end(JSON.stringify({ error: "not_found", reason: "This forwarder serves its own run only." }));
+      return;
+    }
+    const path = asked.slice(prefix.length);
     const bytes = await readBody(request);
     const pathname = path.split("?")[0] ?? "/";
     const record = (
@@ -144,7 +161,13 @@ export async function startForwarder(options: ForwarderOptions): Promise<Forward
       }
     }
 
-    const upstream = await fetch(new URL(path.replace(/^\/+/, ""), target), {
+    // Appended as text: resolving the path as a URL would let `//host/` or `http://host/` replace the target.
+    const url = new URL(`${target.href.replace(/\/$/, "")}${path}`);
+    if (url.origin !== target.origin || !url.pathname.startsWith(target.pathname)) {
+      answer(404, { error: "not_found", reason: "The path leaves the facilitator." }, "refused");
+      return;
+    }
+    const upstream = await fetch(url, {
       method,
       headers: forwardable(request.headers),
       ...(bytes.length === 0 || method === "GET" || method === "HEAD" ? {} : { body: bytes }),
@@ -170,7 +193,7 @@ export async function startForwarder(options: ForwarderOptions): Promise<Forward
   const address = server.address() as AddressInfo;
   const host = address.family === "IPv6" ? `[${address.address}]` : address.address;
   return {
-    url: `http://${host}:${String(address.port)}`,
+    url: `http://${host}:${String(address.port)}${prefix}`,
     exchanges,
     close: () =>
       new Promise<void>((resolve) => {
@@ -260,6 +283,7 @@ if (import.meta.main) {
     port,
     host: values.host,
     hosted: values.hosted,
+    requireToken: false,
     onClose: () => setTimeout(stop, 100),
   });
   function stop() {
@@ -268,5 +292,7 @@ if (import.meta.main) {
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
   const listening = new URL(forwarder.url).port;
-  process.stdout.write(`Facilitator listening on port ${listening} (forwarding to ${values.target})\n`);
+  process.stdout.write(
+    `Facilitator listening on port ${listening} (forwarding to ${new URL(values.target).origin})\n`,
+  );
 }

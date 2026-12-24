@@ -25,8 +25,15 @@ export const TESTNET_FRIENDBOT_URL = "https://friendbot.stellar.org";
 export const USDC = new Asset("USDC", "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5");
 export { USDC_TESTNET_ADDRESS };
 
+/**
+ * `text` without control and format characters, which a terminal obeys (a tab and a line break stay): the
+ * harnesses print what sellers, facilitators, RPCs and installed packages said.
+ */
+export const printable = (text: string): string => text.replace(/[^\P{Cc}\t\n]+|\p{Cf}+/gu, "");
+
+/** One line of a run's log. */
 export const log = (message: string) => {
-  process.stderr.write(`${new Date().toISOString()}  ${message}\n`);
+  process.stderr.write(`${new Date().toISOString()}  ${printable(message)}\n`);
 };
 
 /** An account a run keeps across reruns, and how it was obtained. */

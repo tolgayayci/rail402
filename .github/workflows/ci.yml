@@ -24,6 +24,8 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Allow the namespaces the sandbox for registry code needs
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: pnpm verify
       - run: pnpm build
       - name: Check the Playground's built page (size, no Node code, no fake engine)
@@ -42,6 +44,8 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Allow the namespaces the sandbox for registry code needs
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: pnpm pack:check
 
   # Four shards, each with its own Postgres and private Stellar network: the suites spend most of their

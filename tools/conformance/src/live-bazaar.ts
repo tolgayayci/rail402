@@ -43,6 +43,7 @@
  *
  * With --write the run is recorded as schemaVersion 2 evidence.
  */
+import { randomBytes } from "node:crypto";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { parseArgs } from "node:util";
@@ -313,6 +314,27 @@ interface Settled {
   transaction: string;
   amount?: string;
   outcome: Outcome | undefined;
+}
+
+/** Sends a payment the facilitator already answered as settled: refused, naming its transaction, uncataloged. */
+async function refusedRepeat(
+  payload: Payload,
+  requirements: PaymentRequirements,
+  transaction: string,
+): Promise<void> {
+  const response = await fetch(`${FACILITATOR}/settle`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ x402Version: 2, paymentPayload: payload, paymentRequirements: requirements }),
+  });
+  const body = (await response.json()) as { success: boolean; errorReason?: string; transaction: string };
+  strictEqual(body.success, false, "a repeat is not a success");
+  strictEqual(body.errorReason, "duplicate_settlement");
+  strictEqual(body.transaction, transaction, "it names the settlement");
+  const header = response.headers.get("extension-responses") ?? "";
+  const extensions =
+    header === "" ? {} : (JSON.parse(Buffer.from(header, "base64").toString()) as { bazaar?: Outcome });
+  strictEqual(extensions.bazaar, undefined, "a refused repeat reaches no catalog");
 }
 
 /**
@@ -778,7 +800,7 @@ async function demoSellerCases(
   );
 
   await check(
-    spec("duplicate-settlement", "a repeated settlement is recorded once and creates no listing", [
+    spec("duplicate-settlement", "a repeated settlement is refused, recorded once and creates no listing", [
       "discovery",
       "idempotency",
     ]),
@@ -786,22 +808,19 @@ async function demoSellerCases(
       const { payload, requirements } = await payFor(buyer(1), weather);
       const first = await settle(payload, requirements);
       const before = only(await listing(weatherId)).settlements;
-      const again = await settle(payload, requirements);
-      strictEqual(again.transaction, first.transaction);
-      strictEqual(outcomeCode(again.outcome), "recorded");
-      strictEqual(again.outcome?.listingId, weatherId);
+      await refusedRepeat(payload, requirements, first.transaction);
       strictEqual(only(await listing(weatherId)).settlements, before, "counted once");
     },
   );
 
   await check(spec("settlement-reused", "one settlement catalogs at most one resource"), async () => {
     const { payload, requirements } = await payFor(buyer(2), weather);
-    await settle(payload, requirements);
+    const { transaction } = await settle(payload, requirements);
+    const before = only(await listing(weatherId)).settlements;
     const users = await paymentRequired(`${seller}/users/7`);
     const replay = { ...payload, resource: users.resource, extensions: users.extensions };
-    const { outcome } = await settle(replay, requirements);
-    strictEqual(outcomeCode(outcome), "bazaar_settlement_reused");
-    ok((outcome?.rejectedReason ?? "").trim() !== "");
+    await refusedRepeat(replay, requirements, transaction);
+    strictEqual(only(await listing(weatherId)).settlements, before, "counted once");
   });
 
   await check(
@@ -1114,12 +1133,17 @@ async function demoSellerCases(
  */
 async function redirectingSeller(): Promise<RunningSeller & { canaryHits: () => number }> {
   let hits = 0;
-  const canary = createServer((_request, response) => {
-    hits++;
+  // A path only a client that follows the redirect learns: anything else on this machine that finds the
+  // open port is not one.
+  const target = `/latest/meta-data/${randomBytes(8).toString("hex")}`;
+  const canary = createServer((request, response) => {
+    if (request.url === target) hits++;
+    else
+      log(`the redirect target's port got ${String(request.method)} ${String(request.url)} from elsewhere`);
     response.writeHead(200, { "content-type": "text/plain" }).end("canary");
   });
   await new Promise<void>((resolve) => canary.listen(0, "127.0.0.1", resolve));
-  const canaryUrl = `http://127.0.0.1:${String((canary.address() as AddressInfo).port)}/latest/meta-data/`;
+  const canaryUrl = `http://127.0.0.1:${String((canary.address() as AddressInfo).port)}${target}`;
   const app = express();
   app.use((_request, response) => {
     response.redirect(302, canaryUrl);

@@ -1,4 +1,4 @@
-import { Keypair, Networks, Transaction, type Operation } from "@stellar/stellar-sdk";
+import { Account, Keypair, Networks, Operation, Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import { signEnvelope } from "../../../deploy/stellar-keys.ts";
 import {
@@ -121,7 +121,8 @@ describe("the leak response", () => {
     // the sponsor's, so spending from or bumping the sponsor's sequence first cannot make it fail.
     expect(tx.source).toBe(cold.publicKey());
     expect(tx.sequence).toBe("41");
-    expect(tx.fee).toBe("1000");
+    // A bid whoever holds the leaked seed cannot crowd out cheaply; the network charges the clearing price.
+    expect(tx.fee).toBe("10000000");
     const [op] = tx.operations as Operation.SetOptions[];
     expect(tx.operations).toHaveLength(1);
     expect(op).toMatchObject({ type: "setOptions", masterWeight: 0, source: hot.publicKey() });
@@ -169,7 +170,7 @@ describe("offline signing", () => {
   it("signs an unsigned envelope without the SDK exactly as the SDK does", () => {
     const tx = buildSignerSetup({ id: hot.publicKey(), sequence: "100" }, cold.publicKey(), "pubnet");
     const unsigned = tx.toXDR();
-    const offline = signEnvelope(unsigned, "stellar:pubnet", hot.secret());
+    const offline = signEnvelope(unsigned, "stellar:pubnet", hot.secret(), cold.publicKey());
     expect(offline.source).toBe(hot.publicKey());
     expect(offline.hash).toBe(tx.hash().toString("hex"));
     tx.sign(hot);
@@ -179,12 +180,59 @@ describe("offline signing", () => {
     expect(hot.verify(parsed.hash(), parsed.signatures[0]?.signature() ?? Buffer.alloc(0))).toBe(true);
     // The network is part of what is signed: a testnet signature does not verify on pubnet.
     const wrong = new Transaction(
-      signEnvelope(unsigned, "stellar:testnet", hot.secret()).signed,
+      signEnvelope(unsigned, "stellar:testnet", hot.secret(), cold.publicKey()).signed,
       Networks.PUBLIC,
     );
     expect(hot.verify(wrong.hash(), wrong.signatures[0]?.signature() ?? Buffer.alloc(0))).toBe(false);
     // Already signed, or not a transaction envelope: refused.
-    expect(() => signEnvelope(offline.signed, "stellar:pubnet", hot.secret())).toThrow(/already signed/);
-    expect(() => signEnvelope("AAAA", "stellar:pubnet", hot.secret())).toThrow();
+    expect(() => signEnvelope(offline.signed, "stellar:pubnet", hot.secret(), cold.publicKey())).toThrow(
+      /already signed/,
+    );
+    expect(() => signEnvelope("AAAA", "stellar:pubnet", hot.secret(), cold.publicKey())).toThrow();
+  });
+
+  it("signs the planned setup only: no other signer, weight, operation, source or fee", () => {
+    const sponsor = { id: hot.publicKey(), sequence: "100" };
+    const refused = (tx: Transaction, reason: RegExp, secret = hot.secret()) => {
+      expect(() => signEnvelope(tx.toXDR(), "stellar:pubnet", secret, cold.publicKey())).toThrow(reason);
+    };
+    const other = Keypair.random();
+    refused(buildSignerSetup(sponsor, other.publicKey(), "pubnet"), /not the signer setup/);
+    refused(buildSignerSetup(sponsor, cold.publicKey(), "pubnet"), /not the key file's own/, other.secret());
+    refused(buildSignerSetup(sponsor, cold.publicKey(), "pubnet", "90000000"), /too much/);
+    refused(
+      buildTopUp({ id: hot.publicKey(), sequence: "1" }, cold.publicKey(), cold.publicKey(), "9", "pubnet"),
+      /not the signer setup/,
+    );
+    const build = (...operations: Parameters<TransactionBuilder["addOperation"]>[0][]) => {
+      const builder = new TransactionBuilder(new Account(hot.publicKey(), "100"), {
+        fee: "1000",
+        networkPassphrase: Networks.PUBLIC,
+      });
+      for (const operation of operations) builder.addOperation(operation);
+      return builder.setTimeout(600).build();
+    };
+    const signer = (weight: number) =>
+      Operation.setOptions({ signer: { ed25519PublicKey: cold.publicKey(), weight } });
+    const thresholds = (masterWeight: number, homeDomain?: string) =>
+      Operation.setOptions({
+        masterWeight,
+        lowThreshold: SIGNER_PLAN.low,
+        medThreshold: SIGNER_PLAN.medium,
+        highThreshold: SIGNER_PLAN.high,
+        ...(homeDomain === undefined ? {} : { homeDomain }),
+      });
+    const planned = [signer(SIGNER_PLAN.coldWeight), thresholds(SIGNER_PLAN.hotWeight)] as const;
+    expect(() =>
+      signEnvelope(build(...planned).toXDR(), "stellar:pubnet", hot.secret(), cold.publicKey()),
+    ).not.toThrow();
+    refused(build(signer(1), planned[1]), /not the signer setup/);
+    refused(build(planned[0], thresholds(20)), /not the signer setup/);
+    refused(build(planned[0], thresholds(SIGNER_PLAN.hotWeight, "x.test")), /not the signer setup/);
+    refused(build(planned[0]), /not the signer setup/);
+    refused(
+      build(...planned, Operation.accountMerge({ destination: other.publicKey() })),
+      /not the signer setup/,
+    );
   });
 });

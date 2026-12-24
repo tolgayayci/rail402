@@ -127,6 +127,8 @@ export const THRESHOLDS = {
   sponsorBalancePageStroops: 1_000_000_000,
   /** Share of a network's hourly fee budget (`<NET>_MAX_SPONSOR_SPEND_XLM_PER_HOUR`) committed. */
   budgetUsedRatio: 0.8,
+  /** Refusals of parties over their own sponsor limits in an hour worth a look. */
+  partyRefusalsPerHour: 100,
   wastedFeesPerHourStroops: 5_000_000,
   outboxBacklog: 500,
   /** Discovery requests refused with 503 in 10 minutes, per reason, before a ticket. */
@@ -307,18 +309,34 @@ export const ALERTS: readonly Alert[] = [
   },
   {
     name: "Rail402SponsorGuardRefusing",
-    expr: "increase(rail402_sponsor_guard_refusals_total[10m]) > 0",
+    expr: 'increase(rail402_sponsor_guard_refusals_total{reason=~"reserve|budget|balance_unknown|limiter_unavailable"}[10m]) > 0',
     for: "0s",
     severity: "page",
     owner: "primary on-call",
     procedure: "#sponsor-depletion",
     rollback: "none",
-    summary: "The sponsor guard refused settlements.",
+    summary: "The sponsor guard refuses settlements for everyone.",
     meaning:
-      "Settlements were refused because the sponsor is below its reserve or the hourly budget is spent. Sellers see a retryable refusal.",
-    firstStep: "Read the `reason` label: reserve (fund the sponsor) or budget (find the spend).",
+      "Settlements were refused because the sponsor is below its reserve, its balance could not be read, the hourly budget is spent or the limiter's store does not answer. Sellers see a retryable refusal. A caller or payer over its own limit is reported by Rail402SponsorPartyLimited instead.",
+    firstStep:
+      "Read the `reason` label: reserve (fund the sponsor), budget (find the spend), balance_unknown (the RPC) or limiter_unavailable (the database).",
     escalation: "Key custodian for a reserve refusal.",
     recovery: "Top up, or wait for the hour to roll over after stopping the abusive caller.",
+  },
+  {
+    name: "Rail402SponsorPartyLimited",
+    expr: `increase(rail402_sponsor_guard_refusals_total{reason!~"reserve|budget|balance_unknown|limiter_unavailable"}[1h]) > ${String(THRESHOLDS.partyRefusalsPerHour)}`,
+    for: "0s",
+    severity: "ticket",
+    owner: "primary on-call",
+    procedure: "#sponsor-depletion",
+    rollback: "none",
+    summary: "One party keeps running into its own sponsor limit.",
+    meaning:
+      "A caller, payer or recipient exceeded its own rate or budget many times in an hour. The limit works and nobody else is affected; it may be abuse, or a customer whose limit is too low.",
+    firstStep: "Read the `reason` label, then find the party in the settlement logs.",
+    escalation: "none",
+    recovery: "Raise the party's limit if the traffic is legitimate; otherwise leave it, or revoke its key.",
   },
   {
     name: "Rail402WastedFees",
@@ -568,7 +586,7 @@ export const ALERTS: readonly Alert[] = [
   },
   {
     name: "Rail402AccessKeysReloadFailed",
-    expr: "increase(rail402_access_keys_reload_failures_total[15m]) > 0",
+    expr: "rail402_access_keys_reload_failed == 1",
     for: "0s",
     severity: "page",
     owner: "primary on-call",
@@ -576,7 +594,7 @@ export const ALERTS: readonly Alert[] = [
     rollback: "configuration",
     summary: "The access-key file could not be reloaded.",
     meaning:
-      "A changed access-key file was refused; the service keeps the last good set, so a revocation may not be in force.",
+      "A changed access-key file was refused; the service keeps the last good set, so a revocation may not be in force. The alert stays until a valid file is loaded.",
     firstStep:
       "Validate the key file with the configuration check; read the reload error in `/health/private`.",
     escalation:

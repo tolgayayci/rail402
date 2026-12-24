@@ -64,6 +64,25 @@ export function settleScheme(body: unknown): "exact" | "upto" | undefined {
   }
 }
 
+/**
+ * Whether a server could take `path` for `/settle`: servers differ on percent-encoding, case and extra
+ * slashes, and a settlement sent under another spelling must count too.
+ */
+function mayBeSettle(path: string): boolean {
+  let plain = path;
+  for (let round = 0; round < 3 && plain.includes("%"); round += 1) {
+    try {
+      plain = decodeURIComponent(plain);
+    } catch {
+      return true;
+    }
+  }
+  return plain
+    .toLowerCase()
+    .split(/[/\\;]+/)
+    .includes("settle");
+}
+
 /** A `fetch` that counts settlements and carries the key for the facilitators in `options`. */
 export function guardedFetch(options: GuardOptions, inner: typeof fetch): typeof fetch {
   const bases = options.urls.map(base);
@@ -84,7 +103,7 @@ export function guardedFetch(options: GuardOptions, inner: typeof fetch): typeof
     if (target === undefined) return inner(input, init);
     const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
     const path = new URL(url).pathname.slice(new URL(target).pathname.replace(/\/+$/, "").length);
-    if (method === "POST" && path === "/settle") {
+    if (method === "POST" && mayBeSettle(path)) {
       const body = init?.body ?? (input instanceof Request ? await input.clone().text() : undefined);
       const scheme = settleScheme(body);
       options.meter.settlement(

@@ -12,10 +12,13 @@
 //       stderr as "public key: G…".
 //   node stellar-keys.ts --public-of <file>
 //       the public key of a key file, tagged or not
-//   node stellar-keys.ts --sign-xdr <file> --with <key file> --network <network>
-//       sign an unsigned transaction envelope (base64 XDR, as `deploy/keys/cli.ts … --unsigned` prints it)
-//       offline: prints its source account, its hash (compare both with the online review) and the
-//       signed envelope. The key file's network tag, when present, must match --network.
+//   node stellar-keys.ts --sign-xdr <file> --with <key file> --cold <G…> --network <network>
+//       sign the signer setup (base64 XDR, as `deploy/keys/cli.ts signer-setup … --unsigned` prints it)
+//       offline: prints what it signs, its hash (compare it with the online review) and the signed
+//       envelope. It signs nothing else: the envelope must come from the key's own account and add
+//       exactly --cold, typed from the custodian's own record, with the planned weights and thresholds,
+//       so a tampered online machine cannot have another transaction signed. The key file's network tag,
+//       when present, must match --network.
 import {
   createHash,
   createPrivateKey,
@@ -132,9 +135,60 @@ export const NETWORK_PASSPHRASES: Readonly<Record<KeyNetwork, string>> = {
 
 const ENVELOPE_TYPE_TX = 2;
 
+/** Weights and thresholds of a sponsor: the hot key meets low and medium, only the cold key meets high. */
+export const SIGNER_PLAN = {
+  hotWeight: 10,
+  coldWeight: 20,
+  low: 1,
+  medium: 10,
+  high: 20,
+} as const;
+
+/** The most the signer setup may pay, in stroops (0.1 XLM). */
+const MAX_SETUP_FEE = 1_000_000;
+
+const uint32 = (value: number) => {
+  const bytes = Buffer.alloc(4);
+  bytes.writeUInt32BE(value);
+  return bytes;
+};
+const ABSENT = uint32(0);
+const present = (value: number) => Buffer.concat([uint32(1), uint32(value)]);
+const SET_OPTIONS = uint32(5);
+
 /**
- * Signs an unsigned v1 transaction envelope (ENVELOPE_TYPE_TX with no signatures) with a seed, without
- * any XDR library: the transaction is the envelope between its type and its empty signature list, the
+ * The XDR of the setup's two operations and the transaction's empty extension: set-options adding `cold`
+ * with its weight, then set-options with the master weight and the three thresholds. Each operation is its
+ * absent source account, its type, and the nine optional fields of set-options in order.
+ */
+function setupOperations(cold: string): Buffer {
+  const absent = (count: number) => Buffer.concat(Array.from({ length: count }, () => ABSENT));
+  return Buffer.concat([
+    uint32(2),
+    ABSENT,
+    SET_OPTIONS,
+    absent(8),
+    // The signer: present, an ed25519 key (type 0), its bytes and its weight.
+    uint32(1),
+    ABSENT,
+    decodeStrKey(cold, VERSION_ACCOUNT_ID),
+    uint32(SIGNER_PLAN.coldWeight),
+    ABSENT,
+    SET_OPTIONS,
+    absent(3),
+    present(SIGNER_PLAN.hotWeight),
+    present(SIGNER_PLAN.low),
+    present(SIGNER_PLAN.medium),
+    present(SIGNER_PLAN.high),
+    absent(2),
+    ABSENT,
+  ]);
+}
+
+/**
+ * Signs the unsigned signer setup (a v1 transaction envelope, ENVELOPE_TYPE_TX with no signatures) with
+ * the sponsor's seed, and refuses any other transaction: the source must be the seed's own account and
+ * the operations exactly {@link setupOperations}, compared byte by byte. It works without any XDR library: the transaction is the envelope between its type and its empty signature list, the
  * signed payload is SHA-256(SHA-256(passphrase) ‖ ENVELOPE_TYPE_TX ‖ transaction), and the result is the
  * same envelope with one decorated signature (the key's last 4 bytes as hint).
  */
@@ -142,7 +196,14 @@ export function signEnvelope(
   envelopeBase64: string,
   network: KeyNetwork,
   secret: string,
-): { readonly source: string; readonly hash: string; readonly signed: string } {
+  cold: string,
+): {
+  readonly source: string;
+  readonly hash: string;
+  readonly signed: string;
+  readonly maxFee: number;
+  readonly validUntil: Date;
+} {
   const envelope = Buffer.from(envelopeBase64.trim(), "base64");
   if (envelope.length < 4 + 36 + 4 || envelope.toString("base64") !== envelopeBase64.trim()) {
     throw new Error("the envelope is not base64 XDR");
@@ -154,6 +215,25 @@ export function signEnvelope(
   // The source account: a muxed account whose arm is a plain ed25519 key (KEY_TYPE_ED25519 = 0).
   if (envelope.readUInt32BE(4) !== 0) throw new Error("the transaction's source is not a plain G… account");
   const source = encodeStrKey(VERSION_ACCOUNT_ID, envelope.subarray(8, 40));
+  if (source !== publicKeyOf(secret)) {
+    throw new Error(`the transaction's source ${source} is not the key file's own account`);
+  }
+  if (cold === source) throw new Error("the cold key must be another key than the sponsor's");
+  // After the source: the fee, the sequence number, a time bound (type 1: from, until), no memo.
+  const FIXED = 40;
+  const maxFee = envelope.readUInt32BE(FIXED);
+  const operations = setupOperations(cold);
+  if (
+    envelope.length !== FIXED + 4 + 8 + 4 + 16 + 4 + operations.length + 4 ||
+    envelope.readUInt32BE(FIXED + 12) !== 1 ||
+    envelope.readUInt32BE(FIXED + 32) !== 0 ||
+    !envelope.subarray(FIXED + 36, envelope.length - 4).equals(operations)
+  ) {
+    throw new Error(`the transaction is not the signer setup for the cold key ${cold}; it was not signed`);
+  }
+  if (maxFee > MAX_SETUP_FEE) throw new Error(`the transaction may pay ${maxFee} stroops, which is too much`);
+  const until = envelope.readBigUInt64BE(FIXED + 24);
+  if (until === 0n || until > 0xffffffffn) throw new Error("the transaction does not expire");
   const transaction = envelope.subarray(4, envelope.length - 4);
   const networkId = createHash("sha256").update(NETWORK_PASSPHRASES[network]).digest();
   const type = Buffer.alloc(4);
@@ -180,7 +260,13 @@ export function signEnvelope(
     length,
     signature,
   ]);
-  return { source, hash: hash.toString("hex"), signed: signed.toString("base64") };
+  return {
+    source,
+    hash: hash.toString("hex"),
+    signed: signed.toString("base64"),
+    maxFee,
+    validUntil: new Date(Number(until) * 1000),
+  };
 }
 
 function main(args: readonly string[]): void {
@@ -198,13 +284,17 @@ function main(args: readonly string[]): void {
       throw new Error(`--sign-xdr needs --network ${KEY_NETWORKS.join(" or ")}`);
     }
     if (keyPath === undefined) throw new Error("--sign-xdr needs --with <key file>");
+    const cold = at("--cold");
+    if (cold === undefined) throw new Error("--sign-xdr needs --cold <the cold treasury's G… address>");
     const key = seedOfKeyFile(readFileSync(keyPath, "utf8"));
     if (key.network !== undefined && key.network !== target) {
       throw new Error(`the key file is tagged for ${key.network}, not ${target}`);
     }
-    const result = signEnvelope(readFileSync(signXdr, "utf8"), target as KeyNetwork, key.secret);
+    const result = signEnvelope(readFileSync(signXdr, "utf8"), target as KeyNetwork, key.secret, cold);
     process.stdout.write(
-      `source ${result.source}\nsigner ${publicKeyOf(key.secret)}\ntx hash ${result.hash}\nxdr ${result.signed}\n`,
+      `source ${result.source}\nadds signer ${cold} weight ${SIGNER_PLAN.coldWeight}\n` +
+        `sets master weight ${SIGNER_PLAN.hotWeight}, thresholds ${SIGNER_PLAN.low}/${SIGNER_PLAN.medium}/${SIGNER_PLAN.high}\n` +
+        `max fee ${result.maxFee} stroops, valid until ${result.validUntil.toISOString()}\ntx hash ${result.hash}\nxdr ${result.signed}\n`,
     );
     return;
   }
@@ -230,7 +320,7 @@ function main(args: readonly string[]): void {
   }
   if (args.length > 0)
     throw new Error(
-      "usage: stellar-keys.ts [--key-file <network> [--out <file>] | --public-of <file> | --sign-xdr <file> --with <key file> --network <network>]",
+      "usage: stellar-keys.ts [--key-file <network> [--out <file>] | --public-of <file> | --sign-xdr <file> --with <key file> --cold <G…> --network <network>]",
     );
   const { publicKey, secret } = newKeyPair();
   process.stdout.write(`${publicKey}\n${secret}\n${randomBytes(32).toString("hex")}\n`);

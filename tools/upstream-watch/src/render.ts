@@ -43,11 +43,11 @@ export function escapeUpstream(text: string, max = 160): string {
 }
 
 /**
- * A fenced block that upstream content cannot close, with format characters (bidirectional overrides,
- * zero-width characters) removed and comment openers broken up.
+ * A fenced block that upstream content cannot close, with control characters (except tab and newline) and
+ * format characters (bidirectional overrides, zero-width characters) removed and comment openers broken up.
  */
 export function fence(content: string, info = ""): string {
-  const clean = content.replace(/\p{Cf}+/gu, "");
+  const clean = content.replace(/\r\n?/g, "\n").replace(/[^\P{Cc}\t\n]+|\p{Cf}+/gu, "");
   const longest = Math.max(0, ...[...clean.matchAll(/`+/g)].map((match) => match[0].length));
   const marks = "`".repeat(Math.max(3, longest + 1));
   return `${marks}${info}\n${clean.replace(/<!--/g, "<!-\u200b-")}\n${marks}`;

@@ -2,7 +2,7 @@
 # Deploys a contract of this repository from its committed wasm fixture and writes a deployment record.
 #
 #   scripts/contracts/deploy.sh --network testnet|local --deployer-secret-file <file> [options]
-#   scripts/contracts/deploy.sh --network pubnet --rpc-url <https url> --release-wasm <file> \
+#   scripts/contracts/deploy.sh --network pubnet --rpc-url-file <file> --release-wasm <file> \
 #                               --deployer-secret-file <file> [--confirm <contract address>]
 #
 #   --contract <name>         upto (default) or test-token
@@ -11,7 +11,9 @@
 #   --name <name>             test-token: token name (default "Rail402 Test Token (<n> decimals)")
 #   --fund                    fund the deployer from the network's Friendbot first
 #   --record <file>           where to write the record (defaults below)
-#   --rpc-url <url>           pubnet: the RPC to deploy through (https; it may embed a provider key)
+#   --rpc-url-file <file>     pubnet: a file holding the RPC URL to deploy through (https; it may embed a
+#                             provider key, which then never appears on a command line)
+#   --rpc-url <url>           pubnet: the same, for a URL without a key
 #   --public-rpc-url <url>    pubnet: the keyless RPC written to the record for verify.sh
 #                             (default https://mainnet.sorobanrpc.com)
 #   --release-wasm <file>     pubnet: the wasm of the contract's GitHub release, built and attested by
@@ -88,6 +90,10 @@ while [[ $# -gt 0 ]]; do
       pubnet_rpc_url="${2:?--rpc-url needs a URL}"
       shift 2
       ;;
+    --rpc-url-file)
+      pubnet_rpc_url="$(read_url_file "${2:?--rpc-url-file needs a file}")"
+      shift 2
+      ;;
     --public-rpc-url)
       public_rpc_url="${2:?--public-rpc-url needs a URL}"
       shift 2
@@ -101,7 +107,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h | --help)
-      sed -n '2,40p' "$0"
+      sed -n '2,42p' "$0"
       exit 0
       ;;
     *) fail "unknown argument: $1" ;;
@@ -123,7 +129,7 @@ case "$network" in
   pubnet)
     [[ "$contract" == "upto" ]] || fail "only the upto contract is deployed to pubnet"
     ((fund == 0)) || fail "--fund is for test networks; fund a pubnet deployer yourself"
-    [[ -n "$pubnet_rpc_url" ]] || fail "give --rpc-url: pubnet has no default RPC"
+    [[ -n "$pubnet_rpc_url" ]] || fail "give --rpc-url-file: pubnet has no default RPC"
     [[ "$pubnet_rpc_url" == https://* ]] || fail "--rpc-url must use https on pubnet"
     [[ "$public_rpc_url" == https://* ]] || fail "--public-rpc-url must use https"
     [[ -n "$release_wasm" ]] || fail "give --release-wasm: pubnet deploys the attested release bytes only"
@@ -197,11 +203,14 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 cp "$FIXTURE_WASM" "$work/contract.wasm"
 
+# Exported, not passed as a value: the URL may embed a provider key.
+export STELLAR_RPC_URL="$rpc_url"
+
 # cli <args...>: the pinned image's stellar CLI, signing with the deployer's key from the environment.
 cli() {
   docker run --rm --platform "$BUILD_PLATFORM" --interactive --network host --user "$(id -u):$(id -g)" \
     --env HOME=/tmp --env STELLAR_ACCOUNT \
-    --env STELLAR_RPC_URL="$rpc_url" --env STELLAR_NETWORK_PASSPHRASE="$passphrase" \
+    --env STELLAR_RPC_URL --env STELLAR_NETWORK_PASSPHRASE="$passphrase" \
     --volume "$work:/work" "$BUILD_IMAGE" "$@"
 }
 # cli_tx <log> <args...>: runs a transaction command, keeps its log and prints its stdout.
@@ -217,7 +226,7 @@ cli_tx() {
 # tx_hash <log>: the hash of the transaction a CLI command signed, or "" when it sent none.
 tx_hash() { sed -n 's/.*Signing transaction: \([0-9a-f]\{64\}\).*/\1/p' "$work/$1" | tail -1; }
 rpc() {
-  curl -fsS "$rpc_url" -H 'content-type: application/json' \
+  printf 'url = "%s"\n' "$rpc_url" | curl -fsS --config - -H 'content-type: application/json' \
     -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}"
 }
 # tx_ledger <hash>: the ledger that included a successful transaction.
@@ -226,7 +235,7 @@ tx_ledger() {
   out="$(rpc getTransaction "{\"hash\":\"$1\"}")"
   status="$(jq -r .result.status <<<"$out")"
   [[ "$status" == "SUCCESS" ]] || fail "transaction $1 has status $status"
-  jq -r .result.ledger <<<"$out"
+  jq -er '.result.ledger | numbers' <<<"$out"
 }
 # ledger_key <json>: a LedgerKey in base64 XDR.
 ledger_key() { cli xdr encode --type LedgerKey --input json --output single-base64 <<<"$1" 2>/dev/null; }
@@ -241,8 +250,12 @@ tx_step() {
   fi
 }
 
-deployer="$(docker run --rm --platform "$BUILD_PLATFORM" --env HOME=/tmp --env STELLAR_ACCOUNT --user "$(id -u):$(id -g)" \
-  --entrypoint sh "$BUILD_IMAGE" -c 'stellar keys public-key "$STELLAR_ACCOUNT"')"
+# The CLI takes a key by name only from an identity file: written for this one call, readable by its owner.
+mkdir -p "$work/keys/identity"
+(umask 077 && printf 'secret_key = "%s"\n' "$STELLAR_ACCOUNT" >"$work/keys/identity/deployer.toml")
+deployer="$(cli --config-dir /work/keys keys public-key deployer 2>/dev/null)" || deployer=""
+rm -rf "$work/keys"
+[[ "$deployer" =~ ^G[A-Z2-7]{55}$ ]] || fail "cannot read the deployer's address from its key"
 contract_id="$(cli contract id wasm --salt "$salt" 2>/dev/null)"
 cli_version="$(cli version --only-version 2>/dev/null)"
 # Only the RPC's origin: a provider URL may carry a key in its path.
@@ -260,7 +273,9 @@ if [[ "$network" == "pubnet" ]]; then
     fail "could not build the upload transaction (is the deployer funded?)"
   simulation="$(rpc simulateTransaction "{\"transaction\":\"$upload_xdr\"}")"
   upload_fee="$(jq -er .result.minResourceFee <<<"$simulation")" || fail "the upload simulation failed: $(jq -c .result.error <<<"$simulation")"
-  say "upload       resource fee $upload_fee stroops ($(awk "BEGIN { printf \"%.7f\", $upload_fee / 10000000 }") XLM), before deploy and TTL extension"
+  # The fee is the RPC's text until it is known to be a number.
+  [[ "$upload_fee" =~ ^[0-9]{1,18}$ ]] || fail "the RPC answered a resource fee that is not a number"
+  say "upload       resource fee $upload_fee stroops ($(awk -v fee="$upload_fee" 'BEGIN { printf "%.7f", fee / 10000000 }') XLM), before deploy and TTL extension"
   if [[ -z "$confirm" ]]; then
     [[ -r /dev/tty ]] || fail "no terminal to confirm on; pass --confirm $contract_id"
     printf 'Type the contract address to deploy it to pubnet: ' >/dev/tty

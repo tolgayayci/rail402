@@ -4,7 +4,7 @@
  * `upto`) and K3 (`exact`), then restarted. See fault-recovery-run.ts for what each case must prove.
  * The hosted service is never killed: this run always starts its own process.
  *
- *   node tools/conformance/src/fault-recovery.ts [--database postgres://…] [--cases k0-exact,k1-exact,k3-exact,k0-upto,k1-upto] \
+ *   node tools/conformance/src/fault-recovery.ts [--cases k0-exact,k1-exact,k3-exact,k0-upto,k1-upto] \
  *     [--write [--allow-branch <branch>]]
  *
  * The sponsor, the payers and the seller are fresh Friendbot-funded accounts; the upto payments use the
@@ -27,9 +27,11 @@ import {
 import { TESTNET_FRIENDBOT_URL, TESTNET_RPC_URL, Treasury, gitCommit, log, versions } from "./testnet.ts";
 import { NETWORK_OPTION, refusePubnet, resolveProfile } from "./network.ts";
 
+/** The local database; `RAIL402_DATABASE_URL` names another. It is never an argument: it holds a password. */
+const DEFAULT_DATABASE_URL = "postgres://rail402:rail402@localhost:5432/rail402";
+
 const { values: args } = parseArgs({
   options: {
-    database: { type: "string", default: "postgres://rail402:rail402@localhost:5432/rail402" },
     cases: { type: "string" },
     rpc: { type: "string", default: TESTNET_RPC_URL },
     friendbot: { type: "string", default: TESTNET_FRIENDBOT_URL },
@@ -90,7 +92,7 @@ async function main() {
   const run = await runFaultRecovery({
     net,
     entry: ENTRY,
-    databaseUrl: args.database,
+    databaseUrl: process.env["RAIL402_DATABASE_URL"] ?? DEFAULT_DATABASE_URL,
     asset: { contract: USDC_TESTNET_ADDRESS, symbol: "USDC", decimals: 7 },
     env: { ...config, RAIL402_VERSION: SERVICE_VERSION },
     payer: async () => {
@@ -121,7 +123,8 @@ async function main() {
       command: `node tools/conformance/src/fault-recovery.ts --cases ${CASES.map((entry) => `${entry.point}-${entry.scheme}`).join(",")}`,
       config: {
         store: "postgres",
-        rpc: args.rpc,
+        // The host only: an RPC URL may carry a provider key.
+        rpc: new URL(args.rpc).hostname,
         rpcPath: "through the fault proxy",
         channels: 2,
         reconcileIntervalMs: 1_000,

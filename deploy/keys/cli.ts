@@ -7,12 +7,13 @@
  *       print the review and the hot-signed transaction that adds the cold signer and sets thresholds
  *   node deploy/keys/cli.ts signer-setup --network pubnet --sponsor G… --cold G… --unsigned [--sequence N]
  *       the same transaction unsigned, for the offline machine that holds the seed: sign it there with
- *       `node deploy/stellar-keys.ts --sign-xdr FILE --with KEY --network stellar:pubnet`, carry only the
+ *       `node deploy/stellar-keys.ts --sign-xdr FILE --with KEY --cold G… --network stellar:pubnet`, carry only the
  *       signed XDR back. With --sequence (the sponsor's current sequence) no network is used at all
- *   node deploy/keys/cli.ts freeze --network pubnet --sponsor G… --cold G… [--sequence N]
+ *   node deploy/keys/cli.ts freeze --network pubnet --sponsor G… --cold G… [--sequence N] [--fee STROOPS]
  *       the leak response: print the review and the unsigned transaction from the cold treasury that
- *       sets the hot key's weight to 0 on the sponsor (--sequence: the cold account's current sequence)
- *   node deploy/keys/cli.ts sweep --network pubnet --sponsor G… --cold G… --amount XLM [--sequence N]
+ *       sets the hot key's weight to 0 on the sponsor (--sequence: the cold account's current sequence;
+ *       --fee: the most it may pay, 1 XLM by default, so the leaked seed's own bids cannot crowd it out)
+ *   node deploy/keys/cli.ts sweep --network pubnet --sponsor G… --cold G… --amount XLM [--sequence N] [--fee STROOPS]
  *       after the freeze applied: the unsigned transaction from the cold treasury that moves that amount
  *       from the frozen sponsor to the cold treasury
  *   node deploy/keys/cli.ts top-up --network pubnet --treasury G… --sponsor G… --recorded-sponsor FILE --amount XLM
@@ -34,10 +35,12 @@ import { signEnvelope } from "../stellar-keys.ts";
 import {
   PASSPHRASES,
   SIGNER_PLAN,
+  FREEZE_FEE_STROOPS,
   buildFreeze,
   buildSignerSetup,
   buildSweep,
   buildTopUp,
+  feeOf,
   reviewOf,
   reviewSummary,
   seedFromFile,
@@ -127,7 +130,7 @@ export async function rehearse(horizonUrl = HORIZON.testnet) {
     cold.publicKey(),
     "testnet",
   );
-  const offline = signEnvelope(unsignedSetup.toXDR(), "stellar:testnet", hot.secret());
+  const offline = signEnvelope(unsignedSetup.toXDR(), "stellar:testnet", hot.secret(), cold.publicKey());
   if (offline.hash !== unsignedSetup.hash().toString("hex"))
     throw new Error("the offline signature covers another hash");
   const setup = new Transaction(offline.signed, PASSPHRASES.testnet);
@@ -263,6 +266,7 @@ async function main(): Promise<void> {
       "sign-with": { type: "string" },
       unsigned: { type: "boolean", default: false },
       sequence: { type: "string" },
+      fee: { type: "string" },
       submit: { type: "boolean", default: false },
       horizon: { type: "string" },
     },
@@ -331,6 +335,7 @@ async function main(): Promise<void> {
         await sequencedOrGiven(server, cold, values.sequence),
         required("sponsor", values.sponsor),
         net,
+        feeOf(values.fee ?? FREEZE_FEE_STROOPS),
       );
       out(reviewSummary(reviewOf(tx, net)));
       out(`xdr ${tx.toXDR()}`);
@@ -345,6 +350,7 @@ async function main(): Promise<void> {
         required("sponsor", values.sponsor),
         required("amount", values.amount),
         net,
+        feeOf(values.fee ?? "1000"),
       );
       out(reviewSummary(reviewOf(tx, net)));
       out(`xdr ${tx.toXDR()}`);

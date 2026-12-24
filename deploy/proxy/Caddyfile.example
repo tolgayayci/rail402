@@ -73,12 +73,18 @@
 		# A request that finds no healthy replica waits up to 10 s for one instead of failing at once.
 		lb_try_duration 10s
 		lb_try_interval 250ms
+		# Only /ready takes a replica out of rotation. Counting failed requests as well (fail_duration) would
+		# let any caller do it: a malformed or aborted upload counts as the replica's failure.
 		health_uri /ready
-		health_interval 5s
-		health_timeout 3s
+		health_interval 2s
+		health_timeout 2s
 		health_status 200
-		fail_duration 30s
 		header_up X-Forwarded-For {client_ip}
+		# A request sent to a replica that just stopped moves on to the other one after a second. Raise it
+		# when the replicas are not close by.
+		transport http {
+			dial_timeout 1s
+		}
 		flush_interval -1
 	}
 }
