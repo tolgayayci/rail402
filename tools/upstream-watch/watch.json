@@ -17,22 +17,22 @@
     },
     {
       "path": "specs/schemes/exact/scheme_exact.md",
-      "pinnedCommit": "477bdc7408eeca13de54c4dc20bd059f401af382",
-      "pinnedBlob": "508a9701f39d967903186c1b6f45db3c816ccb97",
+      "pinnedCommit": "3dd8de4bf1dee27ca0f3b326e72adef8ce0fefdb",
+      "pinnedBlob": "a653a33f8af5ca98b7c8d36599813a234a9e502a",
       "affects": ["facilitator"],
       "note": "The exact scheme for every network; only its Stellar parts bind Rail402."
     },
     {
       "path": "specs/schemes/exact/scheme_exact_stellar.md",
-      "pinnedCommit": "7488a46fb7fa411e4b1e34c4b0f670cd357eb05e",
-      "pinnedBlob": "702624ad929411553c8635e60dad855e55fc9b82",
+      "pinnedCommit": "ea714835cac6e81971da1db619f60bf0e26e00d7",
+      "pinnedBlob": "7c3cf1dc425d69af0b69ec73e99f900f80090506",
       "affects": ["facilitator"],
       "note": "exact on Stellar: the transaction, auth entries, fee sponsorship and the checks a facilitator runs."
     },
     {
       "path": "specs/schemes/upto/scheme_upto.md",
-      "pinnedCommit": "bb46ffc6eeed63e60e336294fc8d33f5ee51992b",
-      "pinnedBlob": "202dae031d453db9cf46cd52de92c1800aee33f5",
+      "pinnedCommit": "951e9b997df758f56458de4f0bf59a0a62db5856",
+      "pinnedBlob": "5bb5459a66f2aff623841945fa9461ded91313ad",
       "affects": ["upto"],
       "note": "The upto scheme for every network."
     },
@@ -66,8 +66,8 @@
     },
     {
       "path": "e2e/README.md",
-      "pinnedCommit": "c349511f7336673bf38a2261533333bd7e01b3dd",
-      "pinnedBlob": "b6ab2e64c988f79691710e573ad7a1bf528359a2",
+      "pinnedCommit": "78bc7a9617114b8522b822ac5b18257241e93c70",
+      "pinnedBlob": "8121cec73e4fdeeb15f70c8a0f818689a43b4247",
       "affects": ["conformance"],
       "note": "The upstream end-to-end suite's contract for an external facilitator."
     }
