@@ -152,7 +152,8 @@ export class PostgresIssuedKeys {
   /**
    * Revokes an account's key, or lets the account sign in for a new one again (`revoked` false), by key
    * id (`gh-` and digits) or GitHub login. Restoring never brings the revoked key back, which may be the
-   * leaked one: it expires at once. Returns whether a row changed.
+   * leaked one: it expires at once, to the millisecond, which is all a `Date` can compare. Returns whether
+   * a row changed.
    */
   async setRevoked(who: string, revoked: boolean): Promise<boolean> {
     const result = await this.db
@@ -163,7 +164,7 @@ export class PostgresIssuedKeys {
           ? {}
           : {
               expires_at: sql<Date>`CASE WHEN revoked
-                THEN greatest(created_at + interval '1 microsecond', least(expires_at, now()))
+                THEN greatest(created_at + interval '1 microsecond', least(expires_at, date_trunc('milliseconds', now())))
                 ELSE expires_at END`,
             }),
       })
