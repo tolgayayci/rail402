@@ -62,6 +62,16 @@ export const sellerCodes = defineCodes({
     reason:
       "The facilitator does not advertise this scheme and network with sponsored fees, or does not support the bazaar extension.",
   },
+  seller_payee_claim_refused: {
+    status: 400,
+    retryable: false,
+    reason: "The facilitator refused the payee claim, or does not take payee claims.",
+  },
+  seller_facilitator_unreachable: {
+    status: 502,
+    retryable: true,
+    reason: "The facilitator could not be reached or could not answer now.",
+  },
   seller_origin_unreachable: {
     status: 502,
     retryable: true,

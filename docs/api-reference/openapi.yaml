@@ -680,6 +680,174 @@ paths:
                   retryable: false
         "429":
           $ref: "#/components/responses/RateLimited"
+  /keys/payees:
+    get:
+      tags: [Operations]
+      operationId: listPayeeClaims
+      summary: payTo accounts claimed by the calling API key
+      description: The accounts whose `upto` payments only this key may settle. Served with the Postgres store.
+      security:
+        - bearerKey: []
+        - headerKey: []
+      responses:
+        "200":
+          description: The key's claims on the networks this host serves.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keyId, payees]
+                properties:
+                  keyId:
+                    type: string
+                  payees:
+                    type: array
+                    items:
+                      type: object
+                      required: [network, address, signedAt]
+                      properties:
+                        network:
+                          type: string
+                        address:
+                          type: string
+                        signedAt:
+                          type: string
+                          format: date-time
+        "401":
+          description: No known API key was sent (`unauthorized`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+    post:
+      tags: [Operations]
+      operationId: claimPayee
+      summary: Claim a payTo account for the calling API key
+      description: |
+        Lets only the calling key settle `upto` payments to `address`. `signature` is the account's own SEP-53
+        signature of the claim's text, which names this host, the network, the account, the key's id and
+        `signedAt`; `rail402 seller claim` and `claimPayee` of the SDK build and sign it. A signature is accepted
+        for 10 minutes and must be newer than the account's latest claim.
+      security:
+        - bearerKey: []
+        - headerKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [network, address, signedAt, signature]
+              properties:
+                network:
+                  type: string
+                  examples: ["stellar:pubnet"]
+                address:
+                  type: string
+                  description: A `G…` account whose own key alone can authorize a payment.
+                signedAt:
+                  type: string
+                  format: date-time
+                  description: UTC with milliseconds, exactly as signed.
+                signature:
+                  type: string
+                  description: Base64 Ed25519 signature.
+      responses:
+        "200":
+          description: The claim is stored and in force.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keyId, network, address, signedAt, movedFromAnotherKey]
+                properties:
+                  keyId:
+                    type: string
+                  network:
+                    type: string
+                  address:
+                    type: string
+                  signedAt:
+                    type: string
+                    format: date-time
+                  movedFromAnotherKey:
+                    type: boolean
+        "400":
+          description: Malformed request, or a network this host does not serve (`bad_request`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+        "401":
+          description: No known API key was sent (`unauthorized`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+        "403":
+          description: The key may not use the network (`forbidden`), or the signature does not match (`payee_claim_signature_invalid`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+        "409":
+          description: The signature is too old or not the latest (`payee_claim_stale`), or the key holds 20 accounts (`payee_claim_limit_reached`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+        "422":
+          description: The account does not exist or its own key does not decide alone (`payee_claim_account_unsupported`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "503":
+          description: Claims or the account cannot be read now (`service_unavailable`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+    delete:
+      tags: [Operations]
+      operationId: releasePayeeClaim
+      summary: Release a claimed payTo account
+      security:
+        - bearerKey: []
+        - headerKey: []
+      parameters:
+        - name: network
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: address
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: The claim is gone; any caller can settle `upto` payments to the account again.
+        "401":
+          description: No known API key was sent (`unauthorized`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+        "404":
+          description: The key holds no claim on the account (`payee_claim_not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorBody"
+        "429":
+          $ref: "#/components/responses/RateLimited"
 components:
   securitySchemes:
     metricsToken:

@@ -107,7 +107,7 @@ its own payment within one ledger); the residual risk says what bounds it.
 | F2  | Front-running                  | The seller is told the payment failed although it settled                             | R      | Mitigated     | 34    |
 | F3  | Front-running                  | A third party settles an upto payment for another amount by submitting it             | TE     | Mitigated     | 6     |
 | F4  | Front-running                  | Another holder of the authority settles first                                         | T      | Mitigated     | 3     |
-| F5  | Front-running                  | A payload holder fixes the upto amount through the facilitator's /settle              | T      | Accepted risk | 2     |
+| F5  | Front-running                  | A payload holder fixes the upto amount through the facilitator's /settle              | T      | Accepted risk | 3     |
 | S1  | Fee sponsorship                | A payment passes simulation and fails at apply                                        | D      | Accepted risk | 3     |
 | S2  | Fee sponsorship                | An authorization expires between submission and inclusion                             | D      | Accepted risk | 3     |
 | S3  | Fee sponsorship                | A payment that is expensive to settle                                                 | D      | Mitigated     | 3     |
@@ -635,13 +635,15 @@ Accepted risk · Tampering · boundary TB2 (Seller and facilitator) · asset: Se
 
 - The facilitator settles an authorization once: the first accepted amount wins, and a later request for a different amount is refused with settle_upto_stellar_idempotency_conflict naming the amount that holds it. ([`packages/facilitator/src/engine.ts`](https://github.com/tolgayayci/rail402/blob/main/packages/facilitator/src/engine.ts), `idempotencyConflict`)
 - Operators can require API keys for /verify and /settle per network, so only known sellers can settle; the payload travels only from buyer to seller over TLS, and sellers settle before releasing a buffered response. ([`apps/rail402/src/app.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/rail402/src/app.ts), `requireApiKey`)
+- The owner of payTo can claim the account for one access key with a signature of the account's own key; every other caller's upto settlement to it is refused before the payment is touched, and none is settled while claims cannot be read. ([`apps/rail402/src/payees.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/rail402/src/payees.ts), `payeeRoutes`)
 
 **Tests**
 
+- [`apps/rail402/test/upto-settlement.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/rail402/test/upto-settlement.integration.test.ts): settles for the claim's access key only once the owner of payTo has claimed the account
 - [`apps/rail402/test/upto-settlement.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/rail402/test/upto-settlement.integration.test.ts): lands one transaction for 20 concurrent settlements of different amounts and refuses the rest
 - [`apps/rail402/test/upto-settlement.integration.test.ts`](https://github.com/tolgayayci/rail402/blob/main/apps/rail402/test/upto-settlement.integration.test.ts): lets the first settle request fix the amount: a payload holder's zero turns the seller's settle into a conflict
 
-**Residual risk.** Accepted for payload holders on a keyless facilitator: a buyer or anyone who sees the payload can fix the amount through /settle before the seller (unpaid seller compute and one sponsor fee, or the buyer charged up to its own cap). Operators who need more require API keys for /settle.
+**Residual risk.** Accepted for payTo accounts nobody claimed: a buyer or anyone who sees the payload can fix the amount through /settle before the seller (unpaid seller compute and one sponsor fee, or the buyer charged up to its own cap). A seller closes this for its own account by claiming it; contract and multi-signature accounts cannot be claimed.
 
 {/* generated:end */}
 

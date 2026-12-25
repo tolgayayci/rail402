@@ -1,5 +1,5 @@
 import { Keypair, StrKey, hash } from "@stellar/stellar-sdk";
-import { PUBNET, isStellarNetwork, type StellarNetwork } from "@rail402.dev/stellar";
+import { PUBNET, isStellarNetwork, signMessage, type StellarNetwork } from "@rail402.dev/stellar";
 import { fromBase64 } from "./bytes.ts";
 import { paymentError } from "./codes.ts";
 import { nodeBuiltin, nodePlatform } from "./node.ts";
@@ -197,6 +197,9 @@ export class KeyHolder implements Sep43AuthSigner {
       return Promise.reject(paymentError("payment_signing_failed"));
     }
   };
+
+  /** Signs a text message as SEP-53 defines it, in base64: never a transaction or a payment. */
+  readonly signMessage = (message: string): string => signMessage(this.#keypair, message);
 
   /** The seed, for writing a new key file. Only key-management code calls this. */
   exportSecret(): string {

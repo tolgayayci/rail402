@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Claim a `payTo` account for `upto`.** The owner of an account can sign once that only its access key may
+  settle `upto` payments to it: `rail402 seller claim`, `claimPayee` (`@rail402.dev/sdk/seller`) or
+  `POST /keys/payees`. Another caller, the buyer included, is refused with `settle_upto_stellar_payee_claimed`
+  before the payment is touched, so it can no longer settle the payment for zero ahead of the seller. Claims are
+  optional; `exact` payments and unclaimed accounts are unchanged. Needs the Postgres store and migration `0042`.
+- `KeyHolder.signMessage` signs a text message as SEP-53 defines it.
+- The documentation says up front that an `upto` seller settles before it releases the response.
+
 ## 0.6.0 — 2026-12-24
 
 Every npm package moves to 0.6.0.

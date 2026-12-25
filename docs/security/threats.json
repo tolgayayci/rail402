@@ -710,14 +710,19 @@
         {
           "text": "Operators can require API keys for /verify and /settle per network, so only known sellers can settle; the payload travels only from buyer to seller over TLS, and sellers settle before releasing a buffered response.",
           "code": "apps/rail402/src/app.ts#requireApiKey"
+        },
+        {
+          "text": "The owner of payTo can claim the account for one access key with a signature of the account's own key; every other caller's upto settlement to it is refused before the payment is touched, and none is settled while claims cannot be read.",
+          "code": "apps/rail402/src/payees.ts#payeeRoutes"
         }
       ],
       "tests": [
+        "apps/rail402/test/upto-settlement.integration.test.ts::settles for the claim's access key only once the owner of payTo has claimed the account",
         "apps/rail402/test/upto-settlement.integration.test.ts::lands one transaction for 20 concurrent settlements of different amounts and refuses the rest",
         "apps/rail402/test/upto-settlement.integration.test.ts::lets the first settle request fix the amount: a payload holder's zero turns the seller's settle into a conflict"
       ],
       "evidence": [],
-      "residual": "Accepted for payload holders on a keyless facilitator: a buyer or anyone who sees the payload can fix the amount through /settle before the seller (unpaid seller compute and one sponsor fee, or the buyer charged up to its own cap). Operators who need more require API keys for /settle.",
+      "residual": "Accepted for payTo accounts nobody claimed: a buyer or anyone who sees the payload can fix the amount through /settle before the seller (unpaid seller compute and one sponsor fee, or the buyer charged up to its own cap). A seller closes this for its own account by claiming it; contract and multi-signature accounts cannot be claimed.",
       "status": "accepted"
     },
     {

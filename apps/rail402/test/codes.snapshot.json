@@ -564,6 +564,26 @@
       "status": 404,
       "retryable": false
     },
+    "payee_claim_account_unsupported": {
+      "status": 422,
+      "retryable": false
+    },
+    "payee_claim_limit_reached": {
+      "status": 409,
+      "retryable": false
+    },
+    "payee_claim_not_found": {
+      "status": 404,
+      "retryable": false
+    },
+    "payee_claim_signature_invalid": {
+      "status": 403,
+      "retryable": false
+    },
+    "payee_claim_stale": {
+      "status": 409,
+      "retryable": false
+    },
     "payload_too_large": {
       "status": 413,
       "retryable": false
@@ -670,6 +690,10 @@
     },
     "settle_upto_stellar_idempotency_conflict": {
       "status": 409,
+      "retryable": false
+    },
+    "settle_upto_stellar_payee_claimed": {
+      "status": 403,
       "retryable": false
     },
     "settle_upto_stellar_payer_cooldown": {

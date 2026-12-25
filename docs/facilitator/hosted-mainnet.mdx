@@ -82,6 +82,14 @@ const facilitator = new HTTPFacilitatorClient({
 Then register `stellar:pubnet` and price your routes in mainnet USDC. A request without a valid key is
 refused with HTTP 401 `unauthorized`; `/supported` and the discovery routes need no key.
 
+## If you sell with upto
+
+A buyer can have a key of its own, so a key alone does not stop it from settling its `upto` payment for zero
+before you settle. [Claim your `payTo` account](/facilitator/upto#claim-your-payto-account) once and only your key
+can settle `upto` payments to it. In every case, settle before you release the response. `exact` payments need neither.
+
+## See your usage
+
 Your own usage, limits and the fees your settlements committed in the last hour:
 
 ```sh

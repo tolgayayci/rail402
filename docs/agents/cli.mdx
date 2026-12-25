@@ -25,21 +25,22 @@ rail402 tx <transaction hash>                  # who sponsored it, what moved, t
 
 ## Commands
 
-| Command                                     | Signs | What it does                                                                                                 |
-| ------------------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------ |
-| `search <query>`                            | no    | Natural-language search. `--type http\|mcp --max-price --asset --pay-to --scheme --limit --cursor`           |
-| `resources`                                 | no    | The catalog listing. `--type --pay-to --scheme --extensions --limit --offset --as-of`                        |
-| `listing <id>`                              | no    | One listing; `--versions` adds its public version history                                                    |
-| `quote <url>`                               | no    | The unpaid probe and each payment option's verdict under the policy                                          |
-| `pay <url> --max <amount>`                  | yes   | Pays an HTTP resource, or an MCP tool with `--tool`                                                          |
-| `purchase <query> --max <amount>`           | yes   | Searches, picks the first payable result (or `--pick <n\|listing id>`) and pays it through its listing       |
-| `tx <hash>`                                 | no    | Explains a transaction: fee sponsor, authorizations, transfers, x402 shape, facilitator attribution          |
-| `session show\|list\|start\|end\|reconcile` | no    | Budget windows: `--name --max-total --ttl --force`                                                           |
-| `keys new\|import\|show\|path`              | no    | Local key files; `import` reads the seed from stdin (hidden on a terminal); only public data is printed      |
-| `account setup\|status`                     | setup | Testnet: Friendbot, trustline, `--usdc <n>` from the testnet exchange. Pubnet: trustline only, after `--yes` |
-| `seller check <url>`                        | no    | Checks a paid resource the way the catalog will (`--method --tool --args --discovery-allow-loopback`)        |
-| `seller validate <file>`                    | no    | Validates a saved `PAYMENT-REQUIRED` (JSON or base64) (`--method --discovery-allow-loopback`)                |
-| `version`                                   | no    |                                                                                                              |
+| Command                                     | Signs | What it does                                                                                                                             |
+| ------------------------------------------- | ----- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `search <query>`                            | no    | Natural-language search. `--type http\|mcp --max-price --asset --pay-to --scheme --limit --cursor`                                       |
+| `resources`                                 | no    | The catalog listing. `--type --pay-to --scheme --extensions --limit --offset --as-of`                                                    |
+| `listing <id>`                              | no    | One listing; `--versions` adds its public version history                                                                                |
+| `quote <url>`                               | no    | The unpaid probe and each payment option's verdict under the policy                                                                      |
+| `pay <url> --max <amount>`                  | yes   | Pays an HTTP resource, or an MCP tool with `--tool`                                                                                      |
+| `purchase <query> --max <amount>`           | yes   | Searches, picks the first payable result (or `--pick <n\|listing id>`) and pays it through its listing                                   |
+| `tx <hash>`                                 | no    | Explains a transaction: fee sponsor, authorizations, transfers, x402 shape, facilitator attribution                                      |
+| `session show\|list\|start\|end\|reconcile` | no    | Budget windows: `--name --max-total --ttl --force`                                                                                       |
+| `keys new\|import\|show\|path`              | no    | Local key files; `import` reads the seed from stdin (hidden on a terminal); only public data is printed                                  |
+| `account setup\|status`                     | setup | Testnet: Friendbot, trustline, `--usdc <n>` from the testnet exchange. Pubnet: trustline only, after `--yes`                             |
+| `seller check <url>`                        | no    | Checks a paid resource the way the catalog will (`--method --tool --args --discovery-allow-loopback`)                                    |
+| `seller validate <file>`                    | no    | Validates a saved `PAYMENT-REQUIRED` (JSON or base64) (`--method --discovery-allow-loopback`)                                            |
+| `seller claim <address>`                    | no    | Lets only the access key in `RAIL402_API_KEY` settle `upto` payments to this account ([why](/facilitator/upto#claim-your-payto-account)) |
+| `version`                                   | no    |                                                                                                                                          |
 
 Call input for `pay`, `purchase` and `quote`: `--method`, `--query k=v` (repeatable), `--header "k: v"`,
 `--data <json>` or `--data-file <path>` for HTTP; `--tool <name>`, `--args <json>` or `--args-file <path>` and
@@ -103,6 +104,7 @@ logs and `--verbose` payment events go to stderr.
 | `keys new\|import` | `{ address, keyFile, network }`; `keys show` adds `source`; `keys path` is `{ keyFile, exists }`                                                                                                                                                                     |
 | `account status`   | `{ address, network, exists, xlm, assets: [{ asset, contract, trustline, authorized, balance }] }`; `setup` adds `funded`, `trustline`, `bought`, `transactions`                                                                                                     |
 | `seller check`     | `{ url, type, ok, status, paymentRequired, validation, findings, receivable, domain }`                                                                                                                                                                               |
+| `seller claim`     | `{ host, network, address, keyId, signedAt, movedFromAnotherKey }`                                                                                                                                                                                                   |
 
 Amounts are decimal strings in whole units of the asset (`"0.015"`); `atomic` fields are base units. JSON
 output escapes C1 control characters and bidirectional overrides, so seller text printed to a terminal is inert;
@@ -142,7 +144,8 @@ Settings are read from flags, then `RAIL402_*` environment variables, then the c
 (`$XDG_CONFIG_HOME/rail402/config.json`, or `--config <path>`), then the network's defaults. The variables are the
 same as the [MCP server's](/agents/mcp-server#configuration), plus `RAIL402_FACILITATOR_URL` (for `tx`
 attribution and `seller check`; defaults to the Bazaar URL), `RAIL402_FRIENDBOT_URL` (testnet only) and
-`RAIL402_OUTPUT`. The config file takes the same settings in camelCase (`network`, `rpcUrl`, `bazaarUrl`,
+`RAIL402_OUTPUT`. `seller claim` reads the access key from `RAIL402_API_KEY` only, never from a flag or the config
+file, and needs the facilitator named. The config file takes the same settings in camelCase (`network`, `rpcUrl`, `bazaarUrl`,
 `maxPerCall`, `maxTotal`, `assets`, `keyFile`, `schemes`, `uptoContracts`, …) and is refused if it holds anything that looks like a secret
 key.
 

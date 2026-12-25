@@ -33,6 +33,8 @@ Keys and accounts:
   seller validate <file>      validate a saved PAYMENT-REQUIRED (JSON or base64)
                               both judge as the hosted catalog (public hosts only); --discovery-allow-loopback
                               judges as a self-hosted testnet catalog with DISCOVERY_ALLOW_LOOPBACK=true
+  seller claim <address>      let only your access key (RAIL402_API_KEY) settle upto payments to this account;
+                              signs a message with the account's key, moves no funds
   version
 
 Global flags:
@@ -78,6 +80,14 @@ new     create a key file (0600, never overwritten) tagged with --network; print
 import  read a seed from stdin (hidden on a terminal) into a new key file tagged with --network
 show    the address of the configured key
 path    where the key file is
+`,
+  seller: `Usage: rail402 seller check <url> | validate <file> | claim <address>
+
+check     check a live paid resource the way the catalog will   --method --tool --args
+validate  validate a saved PAYMENT-REQUIRED (JSON or base64)
+claim     let only the access key in RAIL402_API_KEY settle upto payments to <address>, at the facilitator
+          in --facilitator-url. The configured key must be that account's own: it signs a message here, no
+          transaction. Repeat it with another access key to move the account to that key.
 `,
   account: `Usage: rail402 account setup|status [--asset <symbol>] [--usdc <amount>] [--yes]
 

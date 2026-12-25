@@ -61,6 +61,7 @@ import {
   PostgresUsageMeter,
   PostgresChannelPool,
   PostgresIssuedKeys,
+  PostgresPayeeClaims,
   type PostgresRateLimiter,
   PostgresSettlementLedger,
   PostgresTaskLock,
@@ -68,6 +69,7 @@ import {
   type Database,
 } from "@rail402.dev/store-postgres";
 import { cachedProbe } from "./cached-probe.ts";
+import type { PayeeClaims } from "./payees.ts";
 import { issuedRecord } from "./signup.ts";
 import { checkConnectionBudget, prepareDatabase } from "./database-checks.ts";
 import { SHARED_POOL_SIZE, databasePools } from "./database-pools.ts";
@@ -162,6 +164,8 @@ export interface Runtime {
     readonly meter: UsageMeter;
     /** Keys issued through sign-in (on pubnet's pool when it has one). */
     readonly issuedKeys: PostgresIssuedKeys;
+    /** Which access key settles the `upto` payments to an account (each network on its own pool). */
+    readonly payeeClaims: PayeeClaims;
   };
   /** The access keys, re-read from `API_KEYS_FILE` when it changes, with the issued keys. */
   readonly accessKeys: AccessKeys;
@@ -1291,10 +1295,11 @@ export async function createRuntime(
   // Issued keys are read from the pool pubnet's payments use, so a busy testnet never delays them.
   const issuedKeys = db === undefined ? undefined : new PostgresIssuedKeys(pubnetDb ?? db);
   const access =
-    stores === undefined || issuedKeys === undefined
+    stores === undefined || issuedKeys === undefined || db === undefined
       ? undefined
       : {
           issuedKeys,
+          payeeClaims: payeeClaimsOf(db, pubnetDb, states),
           rateLimiter: stores.rateLimiter,
           ...(stores.pubnetRateLimiter === undefined ? {} : { pubnetRateLimiter: stores.pubnetRateLimiter }),
           networkLimiter: stores.networkLimiter,
@@ -1660,6 +1665,32 @@ async function tokensHeld(
     }),
   );
   return held.filter((token) => token.balance > 0n);
+}
+
+/** Payee claims on the pool each network settles with, and accounts read through its RPC. */
+function payeeClaimsOf(
+  db: Kysely<Database>,
+  pubnetDb: Kysely<Database> | undefined,
+  states: readonly { readonly config: NetworkConfig; readonly server: rpc.Server }[],
+): PayeeClaims {
+  const shared = new PostgresPayeeClaims(db);
+  const pubnet = pubnetDb === undefined ? shared : new PostgresPayeeClaims(pubnetDb);
+  return {
+    store: (network) => (network === PUBNET ? pubnet : shared),
+    accountControl: async (network, address) => {
+      const state = states.find((candidate) => candidate.config.network === network);
+      if (state === undefined) throw new Error(`${network} is not served`);
+      const key = xdr.LedgerKey.account(
+        new xdr.LedgerKeyAccount({ accountId: Keypair.fromPublicKey(address).xdrAccountId() }),
+      );
+      const { entries } = await state.server.getLedgerEntries(key);
+      const entry = entries[0];
+      if (entry === undefined) return undefined;
+      // Weight of the master key, then the low, medium and high thresholds: one byte each.
+      const [masterWeight = 0, , mediumThreshold = 0] = entry.val.account().thresholds();
+      return { masterWeight, mediumThreshold };
+    },
+  };
 }
 
 /** The native balance of `address` in stroops, or null when the account does not exist. */

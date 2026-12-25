@@ -23,7 +23,7 @@ which test covers it.
 
 {/* generated:begin codes */}
 
-186 codes in 7 groups.
+192 codes in 8 groups.
 
 ## HTTP transport
 
@@ -56,6 +56,18 @@ Returned with the listed HTTP status in `error.code` by `GET /keys/new` and `GET
 | `key_signup_too_soon`        | 429         | yes       | This account was issued a key recently; retry after the indicated delay.             |
 | `key_signup_limit_reached`   | 503         | yes       | The service issued its hourly share of new keys; retry within the hour.              |
 | `key_signup_provider_failed` | 502         | yes       | GitHub did not complete the sign-in; start again at /keys/new.                       |
+
+## Payee claims
+
+Returned with the listed HTTP status in `error.code` by `/keys/payees`, where the owner of a `payTo` account names the access key that settles its `upto` payments. Defined in `payeeClaimCodes` (`@rail402.dev/errors`).
+
+| Code                              | HTTP status | Retryable | Default reason                                                                                                                           |
+| --------------------------------- | ----------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `payee_claim_account_unsupported` | 422         | no        | Only a funded G… account whose own key can authorize payments alone can be claimed; contract, muxed and multi-signature accounts cannot. |
+| `payee_claim_signature_invalid`   | 403         | no        | The signature does not match: sign the claim for this host, network, account, access key and time with the account's own key (SEP-53).   |
+| `payee_claim_stale`               | 409         | no        | The claim was signed too long ago, in the future, or before this account's latest claim or release; sign a new one.                      |
+| `payee_claim_limit_reached`       | 409         | no        | This access key already holds the most accounts it may on this network; release one first.                                               |
+| `payee_claim_not_found`           | 404         | no        | This access key holds no claim on that account.                                                                                          |
 
 ## Verification and settlement (`exact` on Stellar)
 
@@ -208,6 +220,7 @@ Returned by `/verify` in `invalidReason` and by `/settle` in `errorReason` for `
 | `settle_upto_stellar_payer_cooldown`                        | 429         | yes       | This payer's settlements failed on-chain repeatedly; it may settle again later.                                                         |
 | `settle_upto_stellar_authority_unavailable`                 | 503         | yes       | The settlement authority is not available on this network.                                                                              |
 | `settle_upto_stellar_settled_elsewhere`                     | 409         | no        | Another transaction settled this authorization first, for a different amount; the returned transaction is the one that moved the funds. |
+| `settle_upto_stellar_payee_claimed`                         | 403         | no        | The owner of this payTo named the access key that settles its upto payments, and this request does not carry it.                        |
 
 ## Bazaar cataloging
 
@@ -299,7 +312,7 @@ A JSON-RPC error of rail402-mcp carries the same fields in its `data`, with `pai
 
 {/* generated:begin client-codes */}
 
-141 codes in 15 groups.
+143 codes in 15 groups.
 
 ## Buyer payments
 
@@ -434,6 +447,8 @@ Thrown by `@rail402.dev/sdk/seller` as a `SellerError` when a route or tool decl
 | `seller_payment_in_progress`         | 409         | no        | -    | 2        | Another request with this payment is being served; this copy was refused before any work.                                 |
 | `seller_asset_not_receivable`        | 400         | no        | -    | 2        | payTo cannot receive the payment asset now: it has no authorized trustline for it.                                        |
 | `seller_facilitator_unsupported`     | 400         | no        | -    | 2        | The facilitator does not advertise this scheme and network with sponsored fees, or does not support the bazaar extension. |
+| `seller_payee_claim_refused`         | 400         | no        | -    | 2        | The facilitator refused the payee claim, or does not take payee claims.                                                   |
+| `seller_facilitator_unreachable`     | 502         | yes       | -    | 6        | The facilitator could not be reached or could not answer now.                                                             |
 | `seller_origin_unreachable`          | 502         | yes       | -    | 6        | The resource could not be reached for an unpaid request.                                                                  |
 | `seller_origin_not_payment_required` | 400         | no        | -    | 2        | The resource did not answer an unpaid request with an x402 version 2 payment requirement.                                 |
 | `seller_discovery_missing`           | 400         | no        | -    | 2        | The payment requirement declares no bazaar discovery extension, so its settlements are not cataloged.                     |
@@ -568,6 +583,6 @@ The 2 codes that neither produces, and why:
 | `explorer_internal_error` | The Explorer's catch-all for an exception no route expected; every failure a test or run provokes (a bad parameter or cursor, a busy lookup, an unavailable index, a rate limit) answers with its own code. |
 | `method_not_allowed`      | Part of the shared HTTP set; the service does not return it. A method a route does not serve is answered like an unknown route, with `not_found` (rejection audit case `unknown-route`).                    |
 
-Registered since this record was made, not yet measured: `duplicate_settlement`, `key_signup_account_refused`, `key_signup_account_too_new`, `key_signup_cancelled`, `key_signup_closed`, `key_signup_limit_reached`, `key_signup_provider_failed`, `key_signup_state_invalid`, `key_signup_too_soon`, `seller_payment_in_progress`.
+Registered since this record was made, not yet measured: `duplicate_settlement`, `key_signup_account_refused`, `key_signup_account_too_new`, `key_signup_cancelled`, `key_signup_closed`, `key_signup_limit_reached`, `key_signup_provider_failed`, `key_signup_state_invalid`, `key_signup_too_soon`, `payee_claim_account_unsupported`, `payee_claim_limit_reached`, `payee_claim_not_found`, `payee_claim_signature_invalid`, `payee_claim_stale`, `seller_facilitator_unreachable`, `seller_payee_claim_refused`, `seller_payment_in_progress`, `settle_upto_stellar_payee_claimed`.
 
 {/* generated:end */}

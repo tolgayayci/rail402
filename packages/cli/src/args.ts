@@ -120,7 +120,7 @@ export const COMMANDS = {
     options: { asset: { type: "string" }, usdc: { type: "string" }, yes: { type: "boolean" } },
   },
   seller: {
-    subcommands: ["check", "validate"],
+    subcommands: ["check", "validate", "claim"],
     positionals: 1,
     options: {
       method: { type: "string" },

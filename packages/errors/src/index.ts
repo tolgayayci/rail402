@@ -226,6 +226,40 @@ export const keySignupCodes = defineCodes({
 
 export const keySignupError = errorFactory(keySignupCodes);
 
+/** Codes of the payee-claim routes (`/keys/payees`). */
+export const payeeClaimCodes = defineCodes({
+  payee_claim_account_unsupported: {
+    status: 422,
+    retryable: false,
+    reason:
+      "Only a funded G… account whose own key can authorize payments alone can be claimed; contract, muxed and multi-signature accounts cannot.",
+  },
+  payee_claim_signature_invalid: {
+    status: 403,
+    retryable: false,
+    reason:
+      "The signature does not match: sign the claim for this host, network, account, access key and time with the account's own key (SEP-53).",
+  },
+  payee_claim_stale: {
+    status: 409,
+    retryable: false,
+    reason:
+      "The claim was signed too long ago, in the future, or before this account's latest claim or release; sign a new one.",
+  },
+  payee_claim_limit_reached: {
+    status: 409,
+    retryable: false,
+    reason: "This access key already holds the most accounts it may on this network; release one first.",
+  },
+  payee_claim_not_found: {
+    status: 404,
+    retryable: false,
+    reason: "This access key holds no claim on that account.",
+  },
+});
+
+export const payeeClaimError = errorFactory(payeeClaimCodes);
+
 function nonEmpty(value: string | undefined): string | undefined {
   return value !== undefined && value.trim() !== "" ? value : undefined;
 }

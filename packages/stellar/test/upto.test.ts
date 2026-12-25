@@ -82,12 +82,13 @@ function hostError(error: xdr.ScError, message: string): xdr.DiagnosticEvent {
 }
 
 describe("upto codes", () => {
-  it("register every upto-specific code of the mechanism unchanged, plus the engine's", () => {
+  it("register every upto-specific code of the mechanism unchanged, plus the engine's and the service's", () => {
     for (const [code, spec] of Object.entries(mechanismCodes)) {
       expect(uptoStellarCodes[code as keyof typeof uptoStellarCodes], code).toEqual(spec);
     }
     expect(Object.keys(uptoStellarCodes).filter((code) => !Object.hasOwn(mechanismCodes, code))).toEqual([
       "settle_upto_stellar_settled_elsewhere",
+      "settle_upto_stellar_payee_claimed",
     ]);
     expect(isUptoStellarCode("settle_upto_stellar_settled_elsewhere")).toBe(true);
     expect(isUptoStellarCode("insufficient_funds")).toBe(false);

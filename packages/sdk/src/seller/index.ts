@@ -6,6 +6,7 @@ export * from "./lock.ts";
 export * from "./mcp.ts";
 export * from "./origin.ts";
 export * from "./params.ts";
+export * from "./payee.ts";
 export * from "./price.ts";
 export * from "./upto.ts";
 export * from "./validate.ts";

@@ -20,6 +20,12 @@ export const uptoStellarCodes = defineCodes({
     reason:
       "Another transaction settled this authorization first, for a different amount; the returned transaction is the one that moved the funds.",
   },
+  settle_upto_stellar_payee_claimed: {
+    status: 403,
+    retryable: false,
+    reason:
+      "The owner of this payTo named the access key that settles its upto payments, and this request does not carry it.",
+  },
 });
 
 export type UptoStellarCode = keyof typeof uptoStellarCodes;

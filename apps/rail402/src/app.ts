@@ -63,6 +63,7 @@ import {
   type PresentedKey,
   ISSUED_KEY_ID_PREFIX,
 } from "./access.ts";
+import { PAYEES_PATH, PAYEE_REQUESTS_PER_MINUTE, payeeRoutes, type PayeeClaims } from "./payees.ts";
 import { SIGNUP_REQUESTS_PER_MINUTE, signupRoutes, type IssuedKeyStore } from "./signup.ts";
 import { MemoryUsageMeter, accruedFee, type UsageMeter } from "./metering.ts";
 
@@ -138,6 +139,11 @@ export interface AppDependencies {
   readonly discoveryLimiter?: CallerRateLimiter;
   /** Where keys issued through sign-in are kept; with `KEY_SIGNUP` on, `/keys/*` is served with it. */
   readonly issuedKeys?: IssuedKeyStore;
+  /**
+   * Which access key settles the `upto` payments to an account, per network; with it `/keys/payees` is
+   * served and `/settle` refuses other callers for a claimed account.
+   */
+  readonly payeeClaims?: PayeeClaims;
   /** The `fetch` the sign-up routes call GitHub with; the global one when absent. */
   readonly signupFetch?: typeof fetch;
 }
@@ -198,6 +204,7 @@ const ROUTES = new Set([
   "/usage",
   "/keys/new",
   "/keys/callback",
+  PAYEES_PATH,
   "/verify",
   "/settle",
   "/supported",
@@ -616,6 +623,31 @@ export function createApp(deps: AppDependencies): Hono {
   /** The host serving `network`, to name in a refusal. */
   const hostFor = (network: string) => [...config.publicHosts].find(([, mapped]) => mapped === network)?.[0];
 
+  // Ahead of the sign-up routes, whose middleware answers for one host only.
+  const payeeClaims = deps.payeeClaims;
+  if (payeeClaims !== undefined) {
+    app.route(
+      PAYEES_PATH,
+      payeeRoutes({
+        claims: payeeClaims,
+        accessKeys,
+        log,
+        networks: new Set(config.networks.map((network) => network.network)),
+        scopedNetwork,
+        publicHosts: new Set(config.publicHosts.keys()),
+        wait: async (keyId) => {
+          const bucket = `payees|k:${keyId}`;
+          try {
+            return await networkLimiter.takeLimit(bucket, PAYEE_REQUESTS_PER_MINUTE);
+          } catch {
+            metrics.rateLimiterFailures.inc({ scope: "network" });
+            return fallbackLimiter.takeLimit(bucket, PAYEE_REQUESTS_PER_MINUTE);
+          }
+        },
+      }),
+    );
+  }
+
   const signup = config.keySignup;
   if (signup !== undefined && deps.issuedKeys !== undefined) {
     app.route(
@@ -897,6 +929,37 @@ export function createApp(deps: AppDependencies): Hono {
           }
         }
         metrics.accessRequests.inc({ network, key_id: keyId, outcome: "served" });
+        // Whoever holds an upto payload could name its amount. Once the owner of `payTo` has claimed it for a
+        // key, only that key settles; asked before anything is recorded, and refused when it cannot be known.
+        const payTo: unknown = requirements.payTo;
+        if (
+          operation === "settle" &&
+          requirements.scheme === "upto" &&
+          payeeClaims !== undefined &&
+          typeof payTo === "string"
+        ) {
+          let holder: string | undefined;
+          try {
+            holder = await payeeClaims.store(network).holder(network, payTo);
+          } catch (error) {
+            log.error({ err: error, network }, "payee claims could not be read; refusing an upto settlement");
+            c.header("Retry-After", String(HELD_RETRY_AFTER_SECONDS));
+            return reject(
+              c,
+              operation,
+              httpError("service_unavailable", { reason: "Payee claims could not be read; retry shortly." }),
+            );
+          }
+          if (holder !== undefined && holder !== record?.id) {
+            return outcome(
+              c,
+              operation,
+              network,
+              scheme,
+              settleFailed({ code: "settle_upto_stellar_payee_claimed", network }),
+            );
+          }
+        }
         const subject = record === undefined ? PUBLIC_CALLER : subjectOf(record);
         const caller: CallerContext = {
           subject,

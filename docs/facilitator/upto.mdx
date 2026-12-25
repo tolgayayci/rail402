@@ -14,6 +14,15 @@ the canonical settlement contract. On pubnet it is off until the operator enable
 the [MCP server](/agents/mcp-server) or the `@rail402.dev/upto` client; sellers offer them with the
 [seller helpers](/sellers/helpers#charge-what-a-call-used-upto).
 
+<Warning>
+
+**Sellers: settle before you release the response.** The signed payment does not say who names the amount, so
+the buyer can settle it for zero before you do. If you hold the response back until your own `/settle` succeeds,
+the buyer gets nothing for that. If you stream or answer first, you have served for free.
+[Claim your `payTo` account](#claim-your-payto-account) so that only your access key can settle its `upto` payments.
+
+</Warning>
+
 ## How it works on Stellar
 
 An `exact` payment is a signed token transfer of a fixed amount. That cannot work for `upto`: the amount is
@@ -139,8 +148,10 @@ and anyone who settles the cap first charges the buyer the full cap. What limits
 - The payload travels only from buyer to seller, over TLS. Keep it out of logs and third-party proxies.
 - Sellers settle before they release the resource. The stock Express middleware buffers the response and
   withholds it when settlement fails.
-- Operators can require API keys for `/verify` and `/settle` (`REQUIRE_API_KEY`), so only known sellers can
-  settle. The public testnet service is keyless.
+- A seller can [claim its `payTo` account](#claim-your-payto-account): the facilitator then settles `upto` payments to
+  it for the seller's access key only.
+- Operators can require API keys for `/verify` and `/settle` (`REQUIRE_API_KEY`). That alone does not stop a
+  buyer that has a key of its own. The public testnet service is keyless.
 - Conflicts carry a stable code and are counted in the settlement metrics.
 
 Rail402's authority is an account derived from the sponsor's secret (HKDF-SHA256), one per network. It holds no
@@ -159,12 +170,51 @@ What the authority can and cannot do: it chooses the amount, from zero to the ca
 cannot exceed the cap, change the recipient or token, reuse an authorization, settle after the expiration, or
 move funds of its own or anyone else's.
 
+## Claim your payTo account
+
+A claim is optional and made once. The owner of the `payTo` account signs a short text that names the
+facilitator's host, the network, the account, the access key's id and the time. From then on the
+facilitator settles `upto` payments to that account only for that access key. Anyone else, the buyer included, is
+refused with `settle_upto_stellar_payee_claimed` before the payment is touched, so the seller can still settle it.
+
+On the [hosted mainnet](/facilitator/hosted-mainnet) instance, with your access key in `RAIL402_API_KEY`:
+
+```sh
+rail402 seller claim G… --network stellar:pubnet \
+  --key-file ./payee.key --facilitator-url https://mainnet.rail402.dev
+```
+
+`--key-file` is the key of the `payTo` account itself, in a file tagged for the network; `rail402 keys import` with
+`--network stellar:pubnet` writes one from a seed. It signs on your machine and is not sent; the signature is
+of a text message ([SEP-53](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0053.md)), so it
+moves no funds and needs no transaction. From code, use
+[`claimPayee`](/sellers/helpers#claim-your-payto-account).
+
+- **What changes.** Only `/settle` of `upto` payments to the claimed account on that network. `/verify`, `exact`
+  payments, the Bazaar and accounts nobody claimed work as before.
+- **Send the key when you settle.** After a claim, your own `/settle` without the access key is refused too.
+- **Renewed keys.** The claim follows the key's id, so a new key from the same GitHub account keeps it.
+- **Move it.** Sign again with another access key: the latest signature decides, and an older one is refused.
+- **Release it.** `DELETE /keys/payees?network=…&address=…` with the access key that holds the claim. `GET /keys/payees`
+  lists the claims of a key.
+- **Which accounts.** `G…` accounts whose own key alone can authorize a payment. Contract accounts (`C…`) and accounts
+  that need several signers cannot be claimed. A key holds at most 20 accounts per network.
+- **Outages.** While the facilitator cannot read claims, it refuses every `upto` settlement with a retryable
+  `service_unavailable` instead of guessing.
+
+A claim does not guarantee payment: the buyer can still move its funds before you settle, as described next.
+
+A self-hosted service offers claims when it uses the Postgres store; its callers need an access key from the
+[access-key file](/configuration) or from sign-in. A key listed only by its digest in `API_KEY_SHA256` has no id in
+its text, so the CLI and the SDK cannot claim with it. The [hosted testnet](/facilitator/hosted-testnet) instance
+issues no keys, so accounts cannot be claimed there.
+
 ## Payment is not guaranteed after verification
 
 `upto` is post-paid: the seller serves, then settles. `/verify` proves that the signature, the balance and the
 trustline allow the full cap at that moment; nothing is locked. Until the seller's own `/settle` succeeds, the
-buyer can move its funds, use its authorization in another transaction, or settle the payload itself for
-zero (see above), and the seller's settlement then fails for work already done. The loss is one request, at
+buyer can move its funds or, unless `payTo` is [claimed](#claim-your-payto-account), settle the payload itself for
+zero, and the seller's settlement then fails for work already done. The loss is one request, at
 most its cap. To keep it small:
 
 - keep `maxTimeoutSeconds` short and settle as soon as the resource is served;

@@ -11,3 +11,5 @@ export * from "./expiration.ts";
 export * from "./upto-codes.ts";
 export * from "./upto.ts";
 export * from "./consumed.ts";
+export * from "./signed-message.ts";
+export * from "./payee-claim.ts";

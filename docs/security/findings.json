@@ -315,10 +315,11 @@
       "review": "REV-2026-09-internal-1",
       "status": "accepted",
       "threats": ["F5"],
-      "description": "Whoever holds a signed upto payload can call /settle with any amount up to the cap before the seller does. The payer's signature still bounds the recipient, the token and the cap.",
+      "description": "Whoever holds a signed upto payload can call /settle with any amount up to the cap before the seller does. The payer's signature still bounds the recipient, the token and the cap. Since the acceptance below, a seller can claim its payTo account so that only its access key settles upto payments to it.",
       "fix": {
         "commit": null,
         "tests": [
+          "apps/rail402/test/upto-settlement.integration.test.ts::settles for the claim's access key only once the owner of payTo has claimed the account",
           "apps/rail402/test/upto-settlement.integration.test.ts::lets the first settle request fix the amount: a payload holder's zero turns the seller's settle into a conflict"
         ]
       },

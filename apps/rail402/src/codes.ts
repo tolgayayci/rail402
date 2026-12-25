@@ -1,4 +1,4 @@
-import { httpCodes, keySignupCodes, mergeCodes, type CodeSet } from "@rail402.dev/errors";
+import { httpCodes, keySignupCodes, mergeCodes, payeeClaimCodes, type CodeSet } from "@rail402.dev/errors";
 import { exactStellarCodes, uptoStellarCodes } from "@rail402.dev/stellar";
 import { bazaarCodes } from "@rail402.dev/bazaar";
 import { searchCodes } from "@rail402.dev/search";
@@ -10,6 +10,7 @@ import { searchCodes } from "@rail402.dev/search";
 export const allCodes = mergeCodes(
   httpCodes,
   keySignupCodes,
+  payeeClaimCodes,
   exactStellarCodes,
   uptoStellarCodes,
   bazaarCodes,
@@ -60,6 +61,15 @@ export const codeGroups: readonly CodeGroup[] = [
     where:
       "Returned with the listed HTTP status in `error.code` by `GET /keys/new` and `GET /keys/callback`, the routes that issue access keys to signed-in GitHub accounts.",
     codes: keySignupCodes,
+  },
+  {
+    id: "payee-claims",
+    title: "Payee claims",
+    set: "payeeClaimCodes",
+    package: "@rail402.dev/errors",
+    where:
+      "Returned with the listed HTTP status in `error.code` by `/keys/payees`, where the owner of a `payTo` account names the access key that settles its `upto` payments.",
+    codes: payeeClaimCodes,
   },
   {
     id: "exact-stellar",

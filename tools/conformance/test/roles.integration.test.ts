@@ -12,6 +12,7 @@ import { join } from "node:path";
 import {
   MIGRATIONS_DIRECTORY,
   PostgresSettlementLedger,
+  PostgresPayeeClaims,
   createDatabase,
   migrate,
   type Database,
@@ -185,6 +186,21 @@ describe("the database roles", () => {
     await sql.raw("DELETE FROM rate_limit_windows WHERE false").execute(app);
     const lock = await sql<{ locked: boolean }>`SELECT pg_try_advisory_lock(42) AS locked`.execute(app);
     expect(lock.rows[0]?.locked).toBe(true);
+  });
+
+  it("lets the runtime role claim, move and release a payTo account", async () => {
+    const claims = new PostgresPayeeClaims(app);
+    const claim = (keyId: string, at: number) => ({
+      network: "stellar:pubnet",
+      address: "GROLES",
+      keyId,
+      signedAt: new Date(at),
+    });
+    const limits = { maxPerKey: 1 };
+    expect(await claims.claim(claim("gh-1", 1_000), limits)).toEqual({ kind: "claimed" });
+    expect((await claims.claim(claim("gh-2", 2_000), limits)).kind).toBe("claimed");
+    expect(await claims.holder("stellar:pubnet", "GROLES")).toBe("gh-2");
+    expect(await claims.release("stellar:pubnet", "GROLES", "gh-2")).toBe(true);
   });
 
   it("the runtime role cannot create tables, run server programs or rewrite history", async () => {

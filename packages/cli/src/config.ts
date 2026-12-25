@@ -14,7 +14,7 @@ import {
   type StellarNetwork,
 } from "@rail402.dev/sdk";
 import { booleanFlag, stringFlag, type ParsedCommand } from "./args.ts";
-import { cliError } from "./codes.ts";
+import { cliError, usage } from "./codes.ts";
 
 /**
  * The CLI's configuration: command-line flags, then `RAIL402_*` environment variables, then the
@@ -26,6 +26,8 @@ import { cliError } from "./codes.ts";
 export const FRIENDBOT_URL_ENV = "RAIL402_FRIENDBOT_URL";
 export const FACILITATOR_URL_ENV = "RAIL402_FACILITATOR_URL";
 export const OUTPUT_ENV = "RAIL402_OUTPUT";
+/** The seller's access key for a facilitator; read from the environment only. */
+export const API_KEY_ENV = "RAIL402_API_KEY";
 
 /** Friendbot of the public testnet. Pubnet has none. */
 export const TESTNET_FRIENDBOT_URL = "https://friendbot.stellar.org";
@@ -66,6 +68,8 @@ export interface CliContext {
   readonly namedSession: boolean;
   /** The facilitator whose signers attribute inspected transactions and that `seller check` asks. */
   readonly facilitatorUrl: string | undefined;
+  /** The access key of `RAIL402_API_KEY`, for `seller claim`. */
+  readonly apiKey: string | undefined;
   /** Testnet only. */
   readonly friendbotUrl: string | undefined;
   readonly timeoutMs: number;
@@ -111,6 +115,20 @@ export function resolveContext(parsed: ParsedCommand, env: Env): CliContext {
   const hadSecret = (env[SECRET_KEY_ENV] ?? "").trim() !== "";
   // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
   delete env[SECRET_KEY_ENV];
+  const apiKey = nonEmpty(env[API_KEY_ENV]);
+  // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
+  delete env[API_KEY_ENV];
+
+  const namedFacilitator =
+    stringFlag(parsed.flags, "facilitator-url") ?? nonEmpty(merged[FACILITATOR_URL_ENV]);
+  if (parsed.command === "seller" && parsed.subcommand === "claim") {
+    // The access key goes to the facilitator the seller names, never to a default.
+    if (namedFacilitator === undefined)
+      throw usage("Name the facilitator you settle through: --facilitator-url.");
+    // A claim buys nothing and calls only that facilitator, so what pubnet asks of a buyer is not asked here.
+    for (const name of ["RAIL402_RPC_URL", "RAIL402_BAZAAR_URL"]) merged[name] ??= namedFacilitator;
+    for (const name of ["RAIL402_MAX_PER_CALL", "RAIL402_MAX_TOTAL"]) merged[name] ??= "0.0000001";
+  }
 
   const flags: AgentFlags = {
     network: stringFlag(parsed.flags, "network"),
@@ -139,11 +157,7 @@ export function resolveContext(parsed: ParsedCommand, env: Env): CliContext {
     agent = resolveAgentConfig(merged, { ...flags, keyFile: defaultKeyFile });
   } else keySource = "none";
 
-  const facilitatorUrl = endpoint(
-    "--facilitator-url",
-    stringFlag(parsed.flags, "facilitator-url") ?? nonEmpty(merged[FACILITATOR_URL_ENV]) ?? agent.bazaarUrl,
-    agent.network,
-  );
+  const facilitatorUrl = endpoint("--facilitator-url", namedFacilitator ?? agent.bazaarUrl, agent.network);
   const friendbotText = nonEmpty(merged[FRIENDBOT_URL_ENV]);
   const friendbotUrl =
     agent.network === TESTNET
@@ -156,6 +170,7 @@ export function resolveContext(parsed: ParsedCommand, env: Env): CliContext {
     json: wantsJson(parsed, env),
     verbose: booleanFlag(parsed.flags, "verbose"),
     facilitatorUrl,
+    apiKey,
     friendbotUrl,
     timeoutMs: timeout(stringFlag(parsed.flags, "timeout")),
     keysDirectory: directory,

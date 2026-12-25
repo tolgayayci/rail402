@@ -277,10 +277,14 @@ export async function post(
   path: "/verify" | "/settle",
   payload: PaymentPayload,
   requirements: PaymentRequirements,
+  apiKey?: string,
 ): Promise<Posted> {
   const response = await fetch(`${url}${path}`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      ...(apiKey === undefined ? {} : { authorization: `Bearer ${apiKey}` }),
+    },
     body: JSON.stringify({ x402Version: 2, paymentPayload: payload, paymentRequirements: requirements }),
   });
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };

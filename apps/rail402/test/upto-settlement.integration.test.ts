@@ -17,7 +17,7 @@
  * Needs `docker compose --profile stellar up -d` and Postgres.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Keypair } from "@stellar/stellar-sdk";
+import { Keypair, Operation } from "@stellar/stellar-sdk";
 import type { PaymentRequirements } from "@x402/core/types";
 import {
   LocalNetwork,
@@ -43,6 +43,10 @@ import {
   type Payer,
   type UptoService,
 } from "./upto-harness.ts";
+import { claimPayee } from "@rail402.dev/sdk/seller";
+import { newAccessKey } from "@rail402.dev/service";
+import { signMessage } from "@rail402.dev/stellar";
+import { secretFile } from "./secret-fixtures.ts";
 import { createServiceSchema, dropServiceSchema } from "./service-harness.ts";
 
 const net = new LocalNetwork();
@@ -155,6 +159,75 @@ describe.skipIf(!available)("upto settlement through the Rail402 service", () =>
       // Nothing moved: the seller was not paid, and the buyer was charged nothing.
       expect(await net.tokenBalance(usdc.sac, keys.publicKey())).toBe(10_000_000n);
     });
+
+    it("settles for the claim's access key only once the owner of payTo has claimed the account", async () => {
+      const sellerKey = newAccessKey("seller-1");
+      const buyerKey = newAccessKey("buyer-1");
+      const claimed = await startUptoService(net, usdc, contract, {
+        TESTNET_RPC_URL: proxy.url,
+        API_KEYS_FILE: secretFile(
+          JSON.stringify({
+            schemaVersion: 1,
+            keys: [sellerKey, buyerKey].map(({ sha256 }, index) => ({
+              id: ["seller-1", "buyer-1"][index],
+              sha256,
+              networks: ["stellar:testnet"],
+              createdAt: "2026-01-01T00:00:00Z",
+            })),
+          }),
+        ),
+      });
+      try {
+        const payee = await net.holder(usdc, "0");
+        const terms = uptoRequirements({
+          asset: usdc.sac,
+          payTo: payee.publicKey(),
+          authority: claimed.authority.publicKey(),
+        });
+        const claim = (key: string, signer = payee) =>
+          claimPayee({
+            facilitatorUrl: claimed.url,
+            network: "stellar:testnet",
+            apiKey: key,
+            address: payee.publicKey(),
+            signMessage: (message) => signMessage(signer, message),
+          });
+        // The buyer cannot claim the seller's account with its own key.
+        const buyer = await net.holder(usdc, "1");
+        await expect(claim(buyerKey.key, buyer)).rejects.toMatchObject({
+          code: "seller_payee_claim_refused",
+          details: { facilitatorCode: "payee_claim_signature_invalid" },
+        });
+        expect(await claim(sellerKey.key)).toMatchObject({ keyId: "seller-1", movedFromAnotherKey: false });
+
+        const payload = await pay(accountPayer(buyer), terms);
+        const sent = proxy.sent.length;
+        for (const key of [undefined, buyerKey.key]) {
+          const zero = await post(claimed.url, "/settle", payload, withAmount(terms, 0n), key);
+          expect(codeOf(zero)).toBe("settle_upto_stellar_payee_claimed");
+          const cap = await post(claimed.url, "/settle", payload, terms, key);
+          expect(codeOf(cap)).toBe("settle_upto_stellar_payee_claimed");
+        }
+        // Naming another payTo gets past the claim, not past the terms the buyer signed.
+        const elsewhere = { ...withAmount(terms, 0n), payTo: (await net.holder(usdc, "0")).publicKey() };
+        const redirected = await post(claimed.url, "/settle", payload, elsewhere, buyerKey.key);
+        expect(redirected.body).toMatchObject({ success: false, transaction: "" });
+        expect(proxy.sent.length).toBe(sent);
+        const settled = await post(claimed.url, "/settle", payload, withAmount(terms, 5_000n), sellerKey.key);
+        expect(settled.body).toMatchObject({ success: true, amount: "5000" });
+        expect(await net.tokenBalance(usdc.sac, payee.publicKey())).toBe(5_000n);
+
+        // Retiring the account's own key retires what it can sign: a new claim is refused.
+        await net.classic(payee, [
+          Operation.setOptions({ masterWeight: 1, medThreshold: 2, highThreshold: 2 }),
+        ]);
+        await expect(claim(sellerKey.key)).rejects.toMatchObject({
+          details: { facilitatorCode: "payee_claim_account_unsupported" },
+        });
+      } finally {
+        await claimed.stop();
+      }
+    }, 120_000);
 
     it("refuses a used authorization at a replica without its record: the network holds the nonce", async () => {
       const keys = await net.holder(usdc, "1");

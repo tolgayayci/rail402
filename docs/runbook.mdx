@@ -1071,6 +1071,9 @@ down the time of the decision: the recovery time is measured from it.
      (`UPDATE issued_access_keys SET expires_at = greatest(created_at + interval '1 microsecond', least(expires_at, now()));`),
      apply the revocations made since the restore point again from your records, and only then set
      `issuedKeys: on`; each account signs in for a new key. Keys in the key file are not affected.
+     Payee claims (`payee_claims`) also go back to the restore point, with a logical dump too: an account claimed
+     since then is unclaimed again until its owner repeats the claim, and a claim moved since then is back with its
+     earlier key. Tell the sellers named in the log lines `payee claims: account claimed` since that time.
    - **Logical dump.** `deploy/postgres/restore-dump.sh --owner <owner role> --app <runtime role> <dump>`
      replaces the `public` schema in one transaction (anything less than a complete restore rolls back and
      leaves the database as it was), creates every object as the owner, records the restore in

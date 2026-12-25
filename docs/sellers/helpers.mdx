@@ -124,6 +124,14 @@ give every required argument an `example`, and keep the endpoint reachable from 
 
 ## Charge what a call used (upto)
 
+<Warning>
+
+With `upto`, settle before you release the response. The buyer can settle its own payment for zero before you do;
+a response that was streamed or sent first is then unpaid. The stock Express middleware holds the response back
+until settlement succeeds. [Claim your `payTo` account](#claim-your-payto-account) so only you can settle.
+
+</Warning>
+
 `upto({ network, payTo, maxPrice, maxTimeoutSeconds? })` is a payment option whose price is a cap: the buyer
 authorizes at most `maxPrice`, and the seller settles what the call used, from zero up to the cap, after
 serving it. Register the upto server scheme next to (or instead of) `exact`; it copies the facilitator's
@@ -178,6 +186,33 @@ server.registerTool(
 ```
 
 The Rail402 catalog lists an upto resource at its cap.
+
+### Claim your payTo account
+
+`claimPayee` proves once, with a signature of the `payTo` account's own key, that only your access key may settle
+`upto` payments to it. What a claim changes is described under
+[upto payments](/facilitator/upto#claim-your-payto-account); the CLI does the same with
+[`rail402 seller claim`](/agents/cli).
+
+```ts
+import { loadSigner, KeyHolder } from "@rail402.dev/sdk";
+import { claimPayee } from "@rail402.dev/sdk/seller";
+
+const payee = await loadSigner({ secretFile: "./payee.key" }, { network: "stellar:pubnet" });
+if (!(payee instanceof KeyHolder)) throw new Error("a local key is needed");
+
+await claimPayee({
+  facilitatorUrl: "https://mainnet.rail402.dev",
+  network: "stellar:pubnet",
+  apiKey: process.env.RAIL402_API_KEY!,
+  address: payee.address,
+  signMessage: payee.signMessage,
+});
+```
+
+Run it once from your own machine, not in the seller's server: serving payments needs only the `payTo` address,
+never its key. A refusal throws `seller_payee_claim_refused` with the facilitator's code in
+`details.facilitatorCode`; `seller_facilitator_unreachable` can be tried again.
 
 ## Validate before the first sale
 

@@ -90,6 +90,7 @@ export async function startService(
             ? {}
             : { discoveryLimiter: runtime.access.discoveryLimiter }),
           meter: runtime.access.meter,
+          payeeClaims: runtime.access.payeeClaims,
         }),
   });
   // As main.ts serves it.

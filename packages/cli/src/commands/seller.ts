@@ -1,5 +1,12 @@
 import { readFileSync, statSync } from "node:fs";
-import { HTTP_METHODS, TESTNET, type HttpMethod } from "@rail402.dev/sdk";
+import {
+  HTTP_METHODS,
+  KeyHolder,
+  TESTNET,
+  loadSigner,
+  paymentError,
+  type HttpMethod,
+} from "@rail402.dev/sdk";
 import type { OriginReport, ValidationReport } from "@rail402.dev/sdk/seller";
 import { booleanFlag, stringFlag } from "../args.ts";
 import { EXIT, usage } from "../codes.ts";
@@ -19,11 +26,68 @@ import { clean, fields } from "../output.ts";
  * reach a seller on this machine; they never change the verdict.
  *
  * Both exit 0 when the resource would be cataloged and 3 when not; nothing is signed.
+ *
+ * `rail402 seller claim <G… address>` claims the account of the configured key for the access key in
+ * `RAIL402_API_KEY`, so the facilitator settles `upto` payments to it for that access key only. It signs a
+ * text message on this machine; it moves no funds and submits no transaction.
  */
 export const seller: CommandHandler = {
   pays: false,
-  run: (input) => (input.parsed.subcommand === "check" ? check(input) : validate(input)),
+  run: (input) =>
+    input.parsed.subcommand === "check"
+      ? check(input)
+      : input.parsed.subcommand === "claim"
+        ? claim(input)
+        : validate(input),
 };
+
+async function claim(input: CommandInput): Promise<CommandOutcome> {
+  const { agent, apiKey, facilitatorUrl } = input.context;
+  for (const name of ["method", "tool", "args", "discovery-allow-loopback"]) {
+    if (input.parsed.flags[name] !== undefined) throw usage(`--${name} does not apply to seller claim.`);
+  }
+  if (facilitatorUrl === undefined)
+    throw usage("Name the facilitator you settle through: --facilitator-url.");
+  if (apiKey === undefined)
+    throw usage("Set RAIL402_API_KEY to the access key your seller settles with; it is not taken as a flag.");
+  if (agent.key === undefined) {
+    throw paymentError("payment_signer_unavailable", {
+      reason: "No key is configured: pass --key-file with the key of the payTo account.",
+    });
+  }
+  const signer = await loadSigner(agent.key, {
+    network: agent.network,
+    allowUntagged: agent.allowUntaggedKey,
+  });
+  if (!(signer instanceof KeyHolder)) throw paymentError("payment_signer_unavailable");
+  const address = input.parsed.positionals[0] ?? "";
+  // The address is asked for so the wrong key file never claims another account.
+  if (address !== signer.address)
+    throw usage(
+      `The configured key is ${signer.address}, not the account named; use that account's own key.`,
+    );
+  const { claimPayee } = await import("@rail402.dev/sdk/seller");
+  const claimed = await claimPayee({
+    facilitatorUrl,
+    network: agent.network,
+    apiKey,
+    address,
+    signMessage: signer.signMessage,
+    fetch: input.deps.fetch,
+    signal: input.signal,
+  });
+  return {
+    result: claimed,
+    human: () =>
+      fields([
+        ["claimed", claimed.address],
+        ["network", claimed.network],
+        ["facilitator", claimed.host],
+        ["access key", claimed.keyId],
+        ["moved", claimed.movedFromAnotherKey ? "from another access key" : "no"],
+      ]),
+  };
+}
 
 const MAX_FILE_BYTES = 65_536;
 

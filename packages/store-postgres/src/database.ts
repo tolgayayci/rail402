@@ -196,8 +196,17 @@ export interface IssuedAccessKeysTable {
   revoked: ColumnType<boolean, boolean | undefined, boolean>;
 }
 
+/** The access key that settles the `upto` payments to an account; null once released. */
+export interface PayeeClaimsTable {
+  network: string;
+  address: string;
+  key_id: string | null;
+  signed_at: Timestamp;
+}
+
 export interface Database {
   issued_access_keys: IssuedAccessKeysTable;
+  payee_claims: PayeeClaimsTable;
   sponsor_spend: SponsorSpendTable;
   rate_limit_windows: RateLimitWindowsTable;
   usage_daily: UsageDailyTable;

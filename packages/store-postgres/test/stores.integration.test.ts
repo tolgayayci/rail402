@@ -27,6 +27,7 @@ import {
   PostgresSettlementLedger,
   PostgresTaskLock,
   PostgresIssuedKeys,
+  PostgresPayeeClaims,
   MIGRATIONS_DIRECTORY,
   createDatabase,
   migrate,
@@ -315,6 +316,81 @@ describe("postgres: keys issued through sign-in", () => {
     const keys = new PostgresIssuedKeys(await freshDatabase());
     await keys.issue(request("1", "c".repeat(64)), open);
     await expect(keys.issue(request("2", "c".repeat(64)), open)).rejects.toThrow();
+  });
+});
+
+describe("postgres: payee claims", () => {
+  const network = "stellar:pubnet";
+  const many = { maxPerKey: 20 };
+  const signed = (address: string, keyId: string, at: number) => ({
+    network,
+    address,
+    keyId,
+    signedAt: new Date(at),
+  });
+  const T = Date.parse("2026-12-25T12:00:00.000Z");
+
+  it("gives an account to the key named last and never back through an older signature", async () => {
+    const claims = new PostgresPayeeClaims(await freshDatabase());
+    expect(await claims.holder(network, "GA")).toBeUndefined();
+    expect(await claims.claim(signed("GA", "gh-1", T), many)).toEqual({ kind: "claimed" });
+    expect(await claims.claim(signed("GA", "gh-2", T + 1), many)).toEqual({
+      kind: "claimed",
+      previousKeyId: "gh-1",
+    });
+    expect(await claims.claim(signed("GA", "gh-1", T), many)).toEqual({ kind: "stale" });
+    expect(await claims.claim(signed("GA", "gh-1", T + 1), many)).toEqual({ kind: "stale" });
+    expect(await claims.holder(network, "GA")).toBe("gh-2");
+    expect(await claims.holder("stellar:testnet", "GA")).toBeUndefined();
+    expect(await claims.list("gh-1")).toEqual([]);
+    expect((await claims.list("gh-2")).map((row) => row.address)).toEqual(["GA"]);
+  });
+
+  it("releases an account for its key only, and an earlier signature does not claim it again", async () => {
+    const db = await freshDatabase();
+    const claims = new PostgresPayeeClaims(db);
+    await claims.claim(signed("GA", "gh-1", T), many);
+    expect(await claims.release(network, "GA", "gh-2")).toBe(false);
+    expect(await claims.release("stellar:testnet", "GA", "gh-1")).toBe(false);
+    expect(await claims.release(network, "GA", "gh-1")).toBe(true);
+    expect(await claims.holder(network, "GA")).toBeUndefined();
+    expect(await claims.release(network, "GA", "gh-1")).toBe(false);
+    expect(await claims.claim(signed("GA", "gh-1", T), many)).toEqual({ kind: "stale" });
+    // The released row goes once no signature from before it can still be accepted.
+    await db
+      .updateTable("payee_claims")
+      .set({ signed_at: new Date(T - 2 * 86_400_000) })
+      .execute();
+    await claims.claim(signed("GB", "gh-1", T), many);
+    const rows = await db.selectFrom("payee_claims").select("address").execute();
+    expect(rows.map((row) => row.address)).toEqual(["GB"]);
+  });
+
+  it("holds a key to its limit per network, also when its claims arrive together", async () => {
+    const claims = new PostgresPayeeClaims(await freshDatabase());
+    const outcomes = await Promise.all(
+      ["GA", "GB", "GC", "GD", "GE"].map((address) =>
+        claims.claim(signed(address, "gh-1", T), { maxPerKey: 3 }),
+      ),
+    );
+    expect(outcomes.filter((outcome) => outcome.kind === "claimed")).toHaveLength(3);
+    expect(outcomes.filter((outcome) => outcome.kind === "limit_reached")).toHaveLength(2);
+    // Signing again for an account it holds, and another network or key, are not held back.
+    const held = (await claims.list("gh-1"))[0]?.address ?? "";
+    expect((await claims.claim(signed(held, "gh-1", T + 1), { maxPerKey: 3 })).kind).toBe("claimed");
+    const elsewhere = { ...signed("GF", "gh-1", T), network: "stellar:testnet" };
+    expect((await claims.claim(elsewhere, { maxPerKey: 3 })).kind).toBe("claimed");
+    expect((await claims.claim(signed("GF", "gh-2", T), { maxPerKey: 3 })).kind).toBe("claimed");
+  });
+
+  it("keeps the later signature when two keys claim one account at once", async () => {
+    const claims = new PostgresPayeeClaims(await freshDatabase());
+    await Promise.all(
+      Array.from({ length: 10 }, (_, index) =>
+        claims.claim(signed("GA", `gh-${String(index)}`, T + index), many),
+      ),
+    );
+    expect(await claims.holder(network, "GA")).toBe("gh-9");
   });
 });
 
