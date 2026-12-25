@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — 2026-12-25
+
+Every npm package moves to 0.7.0.
 
 - **Claim a `payTo` account for `upto`.** The owner of an account can sign once that only its access key may
   settle `upto` payments to it: `rail402 seller claim`, `claimPayee` (`@rail402.dev/sdk/seller`) or

@@ -16,10 +16,10 @@ are credited unless they ask not to be.
 
 | Version | Supported |
 | ------- | --------- |
-| 0.6.x   | Yes       |
-| < 0.6   | No        |
+| 0.7.x   | Yes       |
+| < 0.7   | No        |
 
-Security fixes are released for the newest minor version only; upgrade to the latest 0.6 release to receive
+Security fixes are released for the newest minor version only; upgrade to the latest 0.7 release to receive
 them. The npm packages under `@rail402.dev` before 0.2.0 come from an earlier prototype and are not
 maintained.
 

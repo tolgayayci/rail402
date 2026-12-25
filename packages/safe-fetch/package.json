@@ -1,6 +1,6 @@
 {
   "name": "@rail402.dev/safe-fetch",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Outbound HTTP for untrusted URLs: SSRF-safe DNS pinning, redirect control, and size and time limits.",
   "license": "Apache-2.0",
   "keywords": [

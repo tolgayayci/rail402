@@ -1,6 +1,6 @@
 {
   "name": "@rail402.dev/upto",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "The x402 upto payment scheme on Stellar: client, resource server and facilitator for capped, usage-based payments.",
   "license": "Apache-2.0",
   "keywords": [

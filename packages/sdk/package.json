@@ -1,6 +1,6 @@
 {
   "name": "@rail402.dev/sdk",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Pay x402 resources on Stellar under a spending cap, discover them through the Bazaar, and describe paid endpoints.",
   "license": "Apache-2.0",
   "keywords": [

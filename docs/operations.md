@@ -359,7 +359,7 @@ counts: set `METRICS_TOKEN_SHA256` on any deployment whose `/metrics` is reachab
   ```json
   {
     "status": "ok",
-    "version": "0.6.0",
+    "version": "0.7.0",
     "state": "healthy",
     "checkedAt": "2026-09-30T12:00:00.000Z",
     "warnings": [],
@@ -431,7 +431,7 @@ counts: set `METRICS_TOKEN_SHA256` on any deployment whose `/metrics` is reachab
         "similarityFloor": 0.3,
         "depth": 100,
         "embeddings": true,
-        "searchPackage": "0.6.0",
+        "searchPackage": "0.7.0",
         "evalBaseline": "search-eval-v1.1.0"
       }
     }
